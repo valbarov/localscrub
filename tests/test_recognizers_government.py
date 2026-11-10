@@ -27,7 +27,29 @@ def test_dashed_ssn_without_context_still_strong():
     ],
 )
 def test_structurally_invalid_ssn_rejected(text):
-    assert SsnRecognizer().analyze(f"ssn {text} here") == []
+    assert SsnRecognizer().analyze(f"value {text} here") == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "666-20-0263",  # placeholder-range area, dashed
+        "965 14 8453",  # 9xx area, spaced
+        "000663940",  # area 000, bare
+        "123-45-6789",  # valid
+    ],
+)
+@pytest.mark.parametrize("label", ["SSN: ", "ssn ", "SSN#", "Social Security Number: ", "SSN is "])
+def test_directly_labeled_ssn_accepted_whatever_its_structure(label, value):
+    """The label is the evidence: an 'SSN: ...' value must never stay in the text."""
+    [entity] = SsnRecognizer().analyze(f"Referral\n{label}{value}\nPatient: x")
+    assert entity.type is EntityType.SSN
+    assert entity.text == value
+    assert entity.confidence >= 0.95
+
+
+def test_labeled_ssn_does_not_swallow_a_longer_number():
+    assert SsnRecognizer().analyze("SSN: 1234567890") == []
 
 
 def test_bare_nine_digits_is_noise_floor():
@@ -36,7 +58,7 @@ def test_bare_nine_digits_is_noise_floor():
 
 
 def test_bare_nine_digits_with_context_reaches_escalation_band():
-    [entity] = SsnRecognizer().analyze("SSN: 123456789")
+    [entity] = SsnRecognizer().analyze("ssn on file, ref 123456789")
     assert entity.confidence == pytest.approx(0.50)
 
 

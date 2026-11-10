@@ -3,7 +3,8 @@ import json
 from localscrub import __version__, scrub
 from localscrub.report import build_report, write_audit
 
-NOTE = "Contact test@example.com or SSN: 123456789 today"
+# A bare 9-digit run near (not directly after) an SSN label: the escalation band.
+NOTE = "Contact test@example.com, ssn on file ref 123456789 today"
 
 
 def test_report_shape():

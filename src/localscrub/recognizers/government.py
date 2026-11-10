@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import ClassVar
 
-from localscrub.entities import EntityType
+from localscrub.entities import Entity, EntityType
 from localscrub.recognizers.base import Pattern, RegexRecognizer
 
 
@@ -13,13 +13,29 @@ class SsnRecognizer(RegexRecognizer):
     """SSNs with SSA structural rules (no 000/666/9xx area, 00 group, 0000 serial).
 
     A separated ``123-45-6789`` is strong on its own (0.85). A bare 9-digit run
-    is noise-floor (0.30) — reportable only when a context word like ``SSN:``
-    boosts it into the escalation band, where stage 2 (or a human) adjudicates.
+    is noise-floor (0.30) — reportable only when a context word like ``SSN``
+    nearby boosts it into the escalation band, where stage 2 (or a human)
+    adjudicates.
+
+    A value *directly* labeled as an SSN (``SSN: 666-12-3456``) is different:
+    the label is the evidence, as with ``MRN:``. It is accepted in any
+    separator style and without the structural rules — a mistyped or
+    placeholder-range number under an SSN label is still something the author
+    called an SSN, and leaving it in the text is the unsafe direction.
     """
 
     name: ClassVar[str] = "ssn"
     entity_type: ClassVar[EntityType] = EntityType.SSN
     patterns: ClassVar[tuple[Pattern, ...]] = (
+        Pattern(
+            re.compile(
+                r"\b(?P<label>SSN|SS#|social security (?:number|no\.?|#))\s*(?:is\s*)?[:#]?\s*"
+                r"(?P<ssn>\d{3}[- ]?\d{2}[- ]?\d{4})(?![\d-])",
+                re.IGNORECASE,
+            ),
+            confidence=0.95,
+            group="ssn",
+        ),
         Pattern(
             re.compile(
                 r"(?<![\d-])(?P<area>\d{3})[- ](?P<grp>\d{2})[- ](?P<serial>\d{4})(?![\d-])"
@@ -33,7 +49,17 @@ class SsnRecognizer(RegexRecognizer):
     )
     context_words: ClassVar[frozenset[str]] = frozenset({"ssn", "social security"})
 
+    def analyze(self, text: str) -> list[Entity]:
+        """Drop the unlabeled match of a value the labeled pattern already took."""
+        kept: list[Entity] = []
+        for entity in sorted(super().analyze(text), key=lambda e: -e.confidence):
+            if not any(entity.start < k.end and entity.end > k.start for k in kept):
+                kept.append(entity)
+        return sorted(kept, key=lambda e: e.start)
+
     def validate(self, match: re.Match[str]) -> float | None:
+        if "label" in match.re.groupindex:
+            return 0.0
         area = match.group("area")
         if area == "000" or area == "666" or area.startswith("9"):
             return None

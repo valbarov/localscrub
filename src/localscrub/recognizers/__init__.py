@@ -9,11 +9,17 @@ from localscrub.recognizers.contact import EmailRecognizer, PhoneFaxRecognizer
 from localscrub.recognizers.dates import AgeOver89Recognizer, DateRecognizer
 from localscrub.recognizers.financial import AccountNumberRecognizer, CreditCardRecognizer
 from localscrub.recognizers.government import SsnRecognizer
-from localscrub.recognizers.medical import HealthPlanIdRecognizer, MrnRecognizer
+from localscrub.recognizers.medical import (
+    AccessionIdRecognizer,
+    HealthPlanIdRecognizer,
+    LicenseNumberRecognizer,
+    MrnRecognizer,
+)
 from localscrub.recognizers.ner import NerBackend, NerRecognizer
 from localscrub.recognizers.network import IpAddressRecognizer, UrlRecognizer
 
 __all__ = [
+    "AccessionIdRecognizer",
     "AccountNumberRecognizer",
     "AgeOver89Recognizer",
     "CreditCardRecognizer",
@@ -21,6 +27,7 @@ __all__ = [
     "EmailRecognizer",
     "HealthPlanIdRecognizer",
     "IpAddressRecognizer",
+    "LicenseNumberRecognizer",
     "MrnRecognizer",
     "NerBackend",
     "NerRecognizer",
@@ -46,6 +53,8 @@ def default_recognizers() -> tuple[Recognizer, ...]:
         SsnRecognizer(),
         MrnRecognizer(),
         HealthPlanIdRecognizer(),
+        AccessionIdRecognizer(),
+        LicenseNumberRecognizer(),
         DateRecognizer(),
         AgeOver89Recognizer(),
     )

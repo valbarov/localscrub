@@ -21,11 +21,69 @@ class MrnRecognizer(RegexRecognizer):
     patterns: ClassVar[tuple[Pattern, ...]] = (
         Pattern(
             re.compile(
-                r"\b(?:MRN|medical record (?:number|no\.?)|record\s*#)\s*[:#]?\s*"
-                r"(?P<id>(?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,12})",
+                r"\b(?:MRN|medical record (?:number|no\.?)|record\s*#|patient identifier)"
+                r"(?:/(?:MRN|patient identifier))?\s*(?:is\s*)?[:#]?\s*"
+                r"(?P<id>"
+                r"\d{3} \d{3} \d{3,4}(?!\d)"  # grouped digits: 066 889 980
+                r"|\d{2,8}/\d{2,8}(?![/\d])"  # slashed: 095919/71 (but not a date)
+                r"|(?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,12}"
+                r")",
                 re.IGNORECASE,
             ),
             confidence=0.90,
+            group="id",
+        ),
+    )
+
+
+class AccessionIdRecognizer(RegexRecognizer):
+    """Labeled lab / report accession and specimen numbers.
+
+    Not a medical record number, but a unique code that leads back to one
+    patient's record — Safe Harbor category (R).
+    """
+
+    name: ClassVar[str] = "accession_id"
+    entity_type: ClassVar[EntityType] = EntityType.OTHER_UNIQUE_ID
+    patterns: ClassVar[tuple[Pattern, ...]] = (
+        Pattern(
+            re.compile(
+                r"\b(?:accession|specimen)\s*(?:id|number|no\.?|#)\s*(?:is\s*)?[:#]?\s*"
+                r"(?P<id>(?=[A-Za-z/-]*\d)[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+){0,3})",
+                re.IGNORECASE,
+            ),
+            confidence=0.90,
+            group="id",
+        ),
+    )
+
+    def validate(self, match: re.Match[str]) -> float | None:
+        return 0.0 if 5 <= len(match.group("id")) <= 17 else None
+
+
+class LicenseNumberRecognizer(RegexRecognizer):
+    """Labeled clinician identifiers: license, NPI, DEA and staff ID numbers.
+
+    Safe Harbor category (K). Like MRNs these have no reliable intrinsic
+    format, so only the labeled forms are detected here.
+    """
+
+    name: ClassVar[str] = "license_number"
+    entity_type: ClassVar[EntityType] = EntityType.LICENSE_NUMBER
+    patterns: ClassVar[tuple[Pattern, ...]] = (
+        Pattern(
+            re.compile(
+                r"\b(?:"
+                r"licen[sc]e\s*(?:number|no\.?|#)"
+                r"|NPI(?:\s*(?:number|no\.?|#))?"
+                r"|DEA\s*(?:number|no\.?|#)"
+                r"|professional\s+(?:id|identifier)"
+                r"|(?:clinician|physician|provider|nurse|rn)\s+(?:id|identifier)"
+                r")\s*(?:is\s*)?[:#]?\s*"
+                r"(?P<id>(?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,15})",
+                re.IGNORECASE,
+            ),
+            confidence=0.85,
             group="id",
         ),
     )
