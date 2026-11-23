@@ -329,7 +329,7 @@ past its 120 s client timeout (once 30m35s → HTTP 500, once 9m19s; same
 corpus region, deterministic at temperature 0). The first stall killed a
 2h50m run at note ~495 because the eval had no per-note error handling —
 the fix (retry once, then score the note stage-1-only and report an
-`llm_failures` count; commit 45a91a6) turned the second stall into a
+`llm_failures` count; commit 651ece4) turned the second stall into a
 4.8 s retry-and-continue. "One bad note must not cost you the run" is an
 article-worthy operational lesson for anyone benchmarking local LLMs.
 Also article-honest: cascade precision on MTSamples *drops* vs NER alone
