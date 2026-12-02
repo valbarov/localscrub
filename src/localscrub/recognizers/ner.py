@@ -120,6 +120,21 @@ _JOINABLE = re.compile(r"^[ ,\-–]{1,4}$")
 _INITIAL_GAP = re.compile(r"^\.\s{0,2}$")
 _ENDS_WITH_INITIAL = re.compile(r"(?:^|\s)[A-Z]$")
 
+#: what may sit between two parts of one street address that starts with a
+#: house number: up to three short tokens the model skipped — a direction, a
+#: route or unit number ("765 Liberty St" + " W, " + "Gloster, MS 39638";
+#: "99 State Rte" + " 103, " + "Westford, VT 05494"). No period, no newline.
+_ADDRESS_GAP = re.compile(r"^[ ,\-–]{1,3}(?:[A-Za-z0-9#]{1,4}[ ,\-–]{1,3}){1,3}$")
+
+#: letter-case repair (see _recheck_letter_case): an all-caps word of three or
+#: more letters that is a word of its own — "KIJOWSKI", not "MRN:" or "CT"
+_ALL_CAPS_WORD = re.compile(r"(?<![\w:/-])[A-Z][A-Z'’-]*[A-Z]{2}(?![\w:/-])")
+_LOWER_WORD = re.compile(r"(?<![\w'’-])[a-z][a-z'’-]+")
+_LAST_WORD = re.compile(r"(?<![\w'’-])[a-z][a-z'’-]+(?=\s+$)")
+
+#: longest first word of a line worth a line re-check (see _recheck_line_starts)
+_LINE_START_WORD_MAX = 25
+
 #: sentence punctuation the model drags into a span is never the identifier's
 _TRAILING_JUNK = re.compile(r"[\s.,;:]+$")
 
@@ -243,6 +258,10 @@ class NerRecognizer:
     unset, it is detected from the loaded model's label set (i2b2-style or
     Nemotron-PII-style); an injected ``pipeline`` with no model config
     defaults to the i2b2 map.
+
+    ``case_recheck`` re-runs lines holding all-caps words or lowercase names
+    with the letter case repaired (see ``_recheck_letter_case``); it costs
+    one short extra model call per such line.
     """
 
     name: ClassVar[str] = "ner"
@@ -255,6 +274,7 @@ class NerRecognizer:
         backend: NerBackend | str = NerBackend.TORCH,
         label_map: dict[str, EntityType] | None = None,
         confidence_cap: float = 0.95,
+        case_recheck: bool = True,
     ) -> None:
         self.backend = NerBackend(backend)
         self._pipeline = pipeline if pipeline is not None else _LOADERS[self.backend](model)
@@ -264,6 +284,7 @@ class NerRecognizer:
             label_map = label_map_for(id2label.values()) if id2label else I2B2_LABEL_MAP
         self.label_map = label_map
         self.confidence_cap = confidence_cap
+        self.case_recheck = case_recheck
 
     def analyze(self, text: str) -> list[Entity]:
         raw: list[tuple[EntityType, int, int, float]] = []
@@ -272,21 +293,49 @@ class NerRecognizer:
         for chunk_offset, window in _chunks(text):
             self._analyze_window(text, window, chunk_offset, raw, seen, line_cache)
 
-        raw.sort(key=lambda r: r[1])
+        self._recheck_line_starts(text, raw, seen, line_cache)
+        if self.case_recheck:
+            self._recheck_letter_case(text, raw, seen)
+
+        raw.sort(key=lambda r: (r[1], -r[2]))
         merged: list[tuple[EntityType, int, int, float]] = []
         for etype, start, end, score in raw:
             if merged:
                 prev_type, prev_start, prev_end, prev_score = merged[-1]
+                if etype is prev_type and start < prev_end:
+                    # overlapping finds of one identifier (window overlap, or a
+                    # line re-check that saw more of it): keep the union
+                    merged[-1] = (prev_type, prev_start, max(prev_end, end), max(prev_score, score))
+                    continue
                 gap = text[prev_end:start]
-                joinable = _JOINABLE.match(gap) or (
-                    etype is EntityType.NAME
-                    and _INITIAL_GAP.match(gap)
-                    and _ENDS_WITH_INITIAL.search(text[prev_start:prev_end])
+                joinable = (
+                    _JOINABLE.match(gap)
+                    or (
+                        etype is EntityType.NAME
+                        and _INITIAL_GAP.match(gap)
+                        and _ENDS_WITH_INITIAL.search(text[prev_start:prev_end])
+                    )
+                    or (
+                        etype is EntityType.GEO_SUBDIVISION
+                        and text[prev_start].isdigit()
+                        and _ADDRESS_GAP.match(gap)
+                    )
                 )
                 if etype is prev_type and prev_end <= start and joinable:
                     merged[-1] = (prev_type, prev_start, end, min(prev_score, score))
                     continue
             merged.append((etype, start, end, score))
+
+        # "Spencer G." — the period after a closing initial is part of the
+        # abbreviation, and was only trimmed as sentence punctuation
+        merged = [
+            (etype, start, end + 1, score)
+            if etype is EntityType.NAME
+            and text[end : end + 1] == "."
+            and _ENDS_WITH_INITIAL.search(text[start:end])
+            else (etype, start, end, score)
+            for etype, start, end, score in merged
+        ]
 
         return [
             Entity(
@@ -338,6 +387,107 @@ class NerRecognizer:
                 if record not in seen:  # overlapping windows re-find spans
                     seen.add(record)
                     raw.append((*record, score))
+
+    def _recheck_line_starts(
+        self,
+        text: str,
+        raw: list[tuple[EntityType, int, int, float]],
+        seen: set[tuple[EntityType, int, int]],
+        line_cache: dict[tuple[int, int], list[tuple[EntityType, int, int, float]]],
+    ) -> None:
+        """Recover a line's first word when the model's span starts at its second.
+
+        The same tokenizer glue that causes spillover hides the first word of
+        a line from the model: "stable.\\nTamsin" is one token carrying the
+        previous line's label, so "Tamsin Underhill" comes back as "Underhill"
+        and "8024 Kestrel Ln" as "Kestrel Ln". When exactly one word sits
+        between the line start and a span, the line is run again on its own —
+        there the first word is a token in its own right — and whatever the
+        model labels on that word is added. Nothing is assumed: the model has
+        to label the word itself.
+        """
+        for _etype, start, _end, _score in list(raw):
+            line_start = text.rfind("\n", 0, start) + 1
+            prefix = text[line_start:start]
+            word = prefix.strip()
+            if not word or len(word) > _LINE_START_WORD_MAX or any(c.isspace() for c in word):
+                continue
+            if word.endswith(":"):  # a field label ("Patient:") is never the identifier
+                continue
+            word_start = line_start + prefix.index(word)
+            self._recheck_spillover(text, word_start, word_start + len(word), raw, seen, line_cache)
+
+    def _recheck_letter_case(
+        self,
+        text: str,
+        raw: list[tuple[EntityType, int, int, float]],
+        seen: set[tuple[EntityType, int, int]],
+    ) -> None:
+        """Find names the model missed only because of how they were typed.
+
+        The model learned names from mixed-case text, so "TIMMY KIJOWSKI"
+        comes back as "KIJOWSKI" and "mio olison" as "olison", or not at all.
+        Each affected line is run once more with the letter case repaired —
+        same characters, same offsets:
+
+        - every all-caps word becomes Title Case;
+        - where the first pass found a name typed in lowercase, that name and
+          the word before it become Title Case (the usual loss is the first
+          name of a lowercase full name).
+
+        Only spans that cover a repaired word are taken from the second pass,
+        and only when the model labels them there: repairing case never
+        asserts a name by itself. A span resting on a single repaired word
+        must also touch something the first pass found — on its own, a lone
+        capitalized abbreviation ("Icu", "Dob") looks like a name too.
+        """
+        first_pass = [(etype, start, end) for etype, start, end, _score in raw]
+        lower_name_starts: dict[int, list[tuple[int, int]]] = {}
+        for etype, start, end, _score in raw:
+            if etype is EntityType.NAME and text[start:end].islower():
+                line_start = text.rfind("\n", 0, start) + 1
+                before = _LAST_WORD.search(text[line_start:start])
+                fix_from = line_start + before.start() if before else start
+                lower_name_starts.setdefault(line_start, []).append((fix_from, end))
+
+        for line in re.finditer(r"[^\n]+", text):
+            line_start = line.start()
+            chars = list(line.group())
+            changed: list[tuple[int, int]] = []
+            for word in _ALL_CAPS_WORD.finditer(line.group()):
+                chars[word.start() : word.end()] = word.group().capitalize()
+                changed.append((line_start + word.start(), line_start + word.end()))
+            for fix_from, fix_end in lower_name_starts.get(line_start, ()):
+                for word in _LOWER_WORD.finditer(text[fix_from:fix_end]):
+                    lo = fix_from - line_start + word.start()
+                    chars[lo] = chars[lo].upper()
+                    changed.append((fix_from + word.start(), fix_from + word.end()))
+            if not changed:
+                continue
+            for item in self._pipeline("".join(chars)):
+                entity_type = self.label_map.get(item.get("entity_group", ""))
+                if entity_type is None:
+                    continue
+                start, end = line_start + int(item["start"]), line_start + int(item["end"])
+                if not line_start <= start < end <= line.end():
+                    continue
+                segment = _TRAILING_JUNK.sub("", text[start:end])
+                trimmed = segment.lstrip()
+                if not trimmed or "@" in trimmed:
+                    continue
+                span_start = start + (len(segment) - len(trimmed))
+                span_end = span_start + len(trimmed)
+                repaired = sum(c[0] < span_end and span_start < c[1] for c in changed)
+                anchored = any(
+                    f_type is entity_type and span_start <= f_end + 1 and f_start - 1 <= span_end
+                    for f_type, f_start, f_end in first_pass
+                )
+                if repaired == 0 or (repaired == 1 and not anchored):
+                    continue
+                record = (entity_type, span_start, span_end)
+                if record not in seen:
+                    seen.add(record)
+                    raw.append((*record, float(item["score"])))
 
     def _recheck_spillover(
         self,

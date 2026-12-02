@@ -52,9 +52,7 @@ def test_wrong_type_is_fp_plus_fn_but_still_redacted():
 def test_boundary_slip_is_relaxed_hit_strict_miss():
     # The URL recognizer swallows the trailing period; gold does not include it.
     text = "See https://www.example.com/x. Thanks."
-    report = evaluate(
-        [note(text, [GoldSpan(EntityType.URL, 4, 29, "https://www.example.com/x")])]
-    )
+    report = evaluate([note(text, [GoldSpan(EntityType.URL, 4, 29, "https://www.example.com/x")])])
     assert report.relaxed[EntityType.URL].tp == 1
     assert report.strict[EntityType.URL].tp == 0
     assert report.strict[EntityType.URL].fp == 1
@@ -96,9 +94,11 @@ def test_structured_types_fully_redacted(etype):
 
 
 def test_names_and_geo_are_honest_misses():
-    # Stage 1 has no NAME/GEO recognizer ([ner] extra / stage 2); when that
-    # lands, raise these into floors instead of zero-assertions.
-    assert REPORT.relaxed.get(EntityType.NAME, TypeMetrics(0, 0, 0)).tp == 0
+    # Stage 1 sees only label-anchored names ("Patient: ..."); names in prose
+    # and all geography belong to the [ner] extra / stage 2.
+    name = REPORT.relaxed.get(EntityType.NAME, TypeMetrics(0, 0, 0))
+    assert name.fp == 0
+    assert name.recall < 0.5
     assert REPORT.relaxed.get(EntityType.GEO_SUBDIVISION, TypeMetrics(0, 0, 0)).tp == 0
 
 

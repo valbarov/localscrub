@@ -28,6 +28,12 @@ Label mapping (MedDeID -> localscrub EntityType), and why:
 - ID:Caregiver                -> LICENSE_NUMBER
 - Profession                  -> DROPPED (not a HIPAA identifier)
 
+`--strip-titles` trims a leading title ("Dr ") and trailing credentials
+(", MD", ", MBBS") from name spans. MedDeID annotates them as part of the
+name; localscrub follows the i2b2 convention, where they are not. Neither
+is identifying, so with this flag a name counts as redacted when the name
+itself is. Report which setting a number was measured with.
+
 MedDeID's ID labels are coarser than ours, so the typed ID rows are
 approximate; redaction recall is type-agnostic and unaffected.
 """
@@ -43,6 +49,10 @@ from pathlib import Path
 
 _SSN = re.compile(r"^\d{3}-\d{2}-\d{4}$")
 _SSN_LOOSE = re.compile(r"^\d{3}[- ]?\d{2}[- ]?\d{4}$")
+_TITLE = re.compile(r"^(?:Dr|Mr|Mrs|Ms|Miss|Prof)\.?\s+", re.IGNORECASE)
+_CREDENTIALS = re.compile(
+    r"(?:,\s*(?:MD|DO|MBBS|MBChB|RN|NP|PA|PA-C|PhD|DNP|FRCP|FRCS|MRCP|MRCGP))+$", re.IGNORECASE
+)
 _URL = re.compile(r"^(https?://|www\.)", re.IGNORECASE)
 _YEAR = re.compile(r"\b(18|19|20)\d{2}\b")
 _AGE_YEARS = re.compile(r"^(\d{1,3})\s*-?\s*(y/?o|years?|yrs?)?$", re.IGNORECASE)
@@ -88,7 +98,9 @@ def map_label(span: dict[str, object], before: str = "") -> str | None:
     raise ValueError(f"unmapped MedDeID label: {label!r}")
 
 
-def main(src: Path, dst: Path, locale: str | None = None) -> None:
+def main(
+    src: Path, dst: Path, locale: str | None = None, strip_titles: bool = False
+) -> None:
     kept: Counter[str] = Counter()
     dropped: Counter[str] = Counter()
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -112,8 +124,14 @@ def main(src: Path, dst: Path, locale: str | None = None) -> None:
                 if mapped is None:
                     dropped[str(span["label"])] += 1
                     continue
+                if strip_titles and str(span["label"]).startswith("Name:"):
+                    name = text[begin:end]
+                    begin += len(name) - len(_TITLE.sub("", name))
+                    end -= len(text[begin:end]) - len(_CREDENTIALS.sub("", text[begin:end]))
                 kept[mapped] += 1
-                entities.append({"type": mapped, "start": begin, "end": end, "text": span["text"]})
+                entities.append(
+                    {"type": mapped, "start": begin, "end": end, "text": text[begin:end]}
+                )
             note = {
                 "id": row["document_id"],
                 "note_type": (meta or {}).get("document_type", "meddeid"),
@@ -134,5 +152,10 @@ if __name__ == "__main__":
     parser.add_argument("src", type=Path, help="MedDeID data/test.jsonl or data/train.jsonl")
     parser.add_argument("dst", type=Path, help="output corpus for `localscrub eval`")
     parser.add_argument("--locale", choices=("en-US", "en-GB"), help="keep one locale only")
+    parser.add_argument(
+        "--strip-titles",
+        action="store_true",
+        help="trim titles and credentials from name spans (i2b2 convention)",
+    )
     args = parser.parse_args()
-    main(args.src, args.dst, args.locale)
+    main(args.src, args.dst, args.locale, args.strip_titles)

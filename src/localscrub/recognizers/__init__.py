@@ -1,6 +1,7 @@
 """Stage-1 recognizers: regex + dictionary + checksum detection.
 
-NAME and GEO_SUBDIVISION are not regex-able; install the ``[ner]`` extra and
+NAME and GEO_SUBDIVISION are not regex-able beyond label-anchored names
+(``Patient: ...``); install the ``[ner]`` extra and
 add ``NerRecognizer`` (or use stage 2) — see ROADMAP.md.
 """
 
@@ -15,6 +16,7 @@ from localscrub.recognizers.medical import (
     LicenseNumberRecognizer,
     MrnRecognizer,
 )
+from localscrub.recognizers.names import LabeledNameRecognizer
 from localscrub.recognizers.ner import NerBackend, NerRecognizer
 from localscrub.recognizers.network import IpAddressRecognizer, UrlRecognizer
 
@@ -27,6 +29,7 @@ __all__ = [
     "EmailRecognizer",
     "HealthPlanIdRecognizer",
     "IpAddressRecognizer",
+    "LabeledNameRecognizer",
     "LicenseNumberRecognizer",
     "MrnRecognizer",
     "NerBackend",
@@ -57,4 +60,5 @@ def default_recognizers() -> tuple[Recognizer, ...]:
         LicenseNumberRecognizer(),
         DateRecognizer(),
         AgeOver89Recognizer(),
+        LabeledNameRecognizer(),
     )

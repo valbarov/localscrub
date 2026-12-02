@@ -188,8 +188,9 @@ def test_evaluate_with_stage2_lifts_name_recall():
 
     baseline = evaluate(notes)
     cascade = evaluate(notes, stage2=Oracle())
+    # stage 1 alone finds only label-anchored names
     assert baseline.relaxed.get(EntityType.NAME) is None or (
-        baseline.relaxed[EntityType.NAME].recall == 0.0
+        baseline.relaxed[EntityType.NAME].recall < 0.5
     )
     assert cascade.relaxed[EntityType.NAME].recall == 1.0
     assert cascade.redaction_recall > baseline.redaction_recall
