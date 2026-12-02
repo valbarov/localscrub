@@ -45,8 +45,17 @@ class HfLocalClient:
             model = PeftModel.from_pretrained(model, adapter)
         self.model = model.eval()
 
-    def generate(self, prompt, *, schema=None, seed=None, temperature=None,
-                 think=False, num_ctx=None, num_predict=None):
+    def generate(
+        self,
+        prompt,
+        *,
+        schema=None,
+        seed=None,
+        temperature=None,
+        think=False,
+        num_ctx=None,
+        num_predict=None,
+    ):
         import torch
 
         inputs = self.tokenizer(prompt, return_tensors="pt").to(self.model.device)
@@ -125,8 +134,7 @@ def main() -> None:
     notes = generate_corpus(args.template_notes, seed=args.template_seed)
     start = time.perf_counter()
     result = evaluate(notes, stage2=stage2)
-    report(f"template corpus, stage 1 + {label}", result,
-           time.perf_counter() - start, len(notes))
+    report(f"template corpus, stage 1 + {label}", result, time.perf_counter() - start, len(notes))
     print(f"unparseable replies: {stage2.failures}/{len(notes)}\n", flush=True)
 
     if args.mtsamples is not None:
@@ -134,8 +142,7 @@ def main() -> None:
         notes = read_jsonl(args.mtsamples)[: args.mts_notes]
         start = time.perf_counter()
         result = evaluate(notes, stage2=stage2)
-        report(f"MTSamples, stage 1 + {label}", result,
-               time.perf_counter() - start, len(notes))
+        report(f"MTSamples, stage 1 + {label}", result, time.perf_counter() - start, len(notes))
         print(f"unparseable replies: {stage2.failures}/{len(notes)}", flush=True)
 
 

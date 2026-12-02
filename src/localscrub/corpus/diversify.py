@@ -135,9 +135,7 @@ def diversify_corpus(
             fallbacks += 1
         else:
             text, spans = rebuilt
-            out.append(
-                SyntheticNote(id=note.id, note_type=note.note_type, text=text, spans=spans)
-            )
+            out.append(SyntheticNote(id=note.id, note_type=note.note_type, text=text, spans=spans))
         if on_progress is not None:
             on_progress(i + 1, len(notes))
     return out, fallbacks

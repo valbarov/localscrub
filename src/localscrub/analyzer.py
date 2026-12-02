@@ -98,8 +98,9 @@ class Analyzer:
         final = [e for e in accepted if e.confidence >= config.accept_threshold]
         low_band = [e for e in accepted if e.confidence < config.accept_threshold]
         escalations.extend(
-            Escalation(start=e.start, end=e.end, text=e.text, reason="low_confidence",
-                       candidates=(e,))
+            Escalation(
+                start=e.start, end=e.end, text=e.text, reason="low_confidence", candidates=(e,)
+            )
             for e in low_band
         )
 

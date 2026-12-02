@@ -10,9 +10,7 @@ class ToyRecognizer(RegexRecognizer):
 
     name: ClassVar[str] = "toy"
     entity_type: ClassVar[EntityType] = EntityType.OTHER_UNIQUE_ID
-    patterns: ClassVar[tuple[Pattern, ...]] = (
-        Pattern(re.compile(r"XYZ-\d{3}"), confidence=0.6),
-    )
+    patterns: ClassVar[tuple[Pattern, ...]] = (Pattern(re.compile(r"XYZ-\d{3}"), confidence=0.6),)
     context_words: ClassVar[frozenset[str]] = frozenset({"token"})
 
 

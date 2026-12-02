@@ -177,9 +177,7 @@ def generate_corpus(
         wanted = set(note_types)
         known = {t.note_type for t in TEMPLATES}
         if unknown := wanted - known:
-            raise ValueError(
-                f"unknown note type(s) {sorted(unknown)}; known: {sorted(known)}"
-            )
+            raise ValueError(f"unknown note type(s) {sorted(unknown)}; known: {sorted(known)}")
         templates = tuple(t for t in TEMPLATES if t.note_type in wanted)
     rng = random.Random(seed)
     fab = Fabricator(rng)

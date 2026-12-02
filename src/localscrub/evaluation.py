@@ -277,8 +277,7 @@ def evaluate(
                     if attempt == 2:
                         llm_failures += 1
                         warnings.warn(
-                            f"stage 2 failed on note {index} after retry;"
-                            f" scored without it: {exc}",
+                            f"stage 2 failed on note {index} after retry; scored without it: {exc}",
                             RuntimeWarning,
                             stacklevel=2,
                         )

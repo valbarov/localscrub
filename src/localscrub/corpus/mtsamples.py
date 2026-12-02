@@ -29,9 +29,7 @@ from pathlib import Path
 from localscrub.corpus.generator import GoldSpan, SyntheticNote, render_slots
 from localscrub.corpus.values import Fabricator
 
-MTSAMPLES_URL = (
-    "https://raw.githubusercontent.com/socd06/medical-nlp/master/data/mtsamples.csv"
-)
+MTSAMPLES_URL = "https://raw.githubusercontent.com/socd06/medical-nlp/master/data/mtsamples.csv"
 MTSAMPLES_SHA256 = "a92cb78569f460606661ee7da50c92305b60d0fac2be4b06c8d2de0f234612d4"
 
 _SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?])\s+")
@@ -128,8 +126,7 @@ def build_benchmark(
             fragment, fragment_spans = render_slots(template + " ", fab, values)
             offset = len(text)
             gold.extend(
-                GoldSpan(s.type, s.start + offset, s.end + offset, s.text)
-                for s in fragment_spans
+                GoldSpan(s.type, s.start + offset, s.end + offset, s.text) for s in fragment_spans
             )
             text += fragment
             cursor = point

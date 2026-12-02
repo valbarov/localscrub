@@ -31,9 +31,7 @@ def test_accepted_rewrite_has_exact_spans():
         assert len(rewritten.spans) == len(original.spans)
         for span in rewritten.spans:
             assert rewritten.text[span.start : span.end] == span.text
-        assert sorted(s.text for s in rewritten.spans) == sorted(
-            s.text for s in original.spans
-        )
+        assert sorted(s.text for s in rewritten.spans) == sorted(s.text for s in original.spans)
 
 
 def test_dropped_sentinel_falls_back():
@@ -78,9 +76,7 @@ def test_rebuild_allows_reordered_sentinels(permute):
     note = NOTES[0]
     masked = _mask(note)
     if permute:
-        masked = "[[E1]] then [[E0]] " + "".join(
-            f"[[E{i}]] " for i in range(2, len(note.spans))
-        )
+        masked = "[[E1]] then [[E0]] " + "".join(f"[[E{i}]] " for i in range(2, len(note.spans)))
     rebuilt = _rebuild(masked, note.spans)
     assert rebuilt is not None
     text, spans = rebuilt

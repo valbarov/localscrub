@@ -125,9 +125,7 @@ def _parse_reply(reply: str) -> list[object]:
                 continue
             break
         else:
-            raise OllamaError(
-                f"stage-2 reply is not schema-shaped: {reply[:200]!r}"
-            ) from None
+            raise OllamaError(f"stage-2 reply is not schema-shaped: {reply[:200]!r}") from None
     try:
         items = data["entities"]
     except (KeyError, TypeError) as exc:
@@ -158,9 +156,7 @@ class LlmExtractor:
         # request timeout). Truncated replies are salvaged item by item.
         self.num_predict = 4096
 
-    def extract(
-        self, text: str, escalations: Sequence[Escalation] = ()
-    ) -> tuple[Entity, ...]:
+    def extract(self, text: str, escalations: Sequence[Escalation] = ()) -> tuple[Entity, ...]:
         """All LLM-found identifier spans in ``text``, sorted, non-overlapping."""
         reply = self.client.generate(
             extraction_prompt(text, escalations),

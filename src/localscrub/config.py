@@ -31,6 +31,5 @@ class ScrubConfig:
     def __post_init__(self) -> None:
         if not 0.0 <= self.floor_threshold <= self.accept_threshold <= 1.0:
             raise ValueError(
-                f"need 0 <= floor ({self.floor_threshold}) <= "
-                f"accept ({self.accept_threshold}) <= 1"
+                f"need 0 <= floor ({self.floor_threshold}) <= accept ({self.accept_threshold}) <= 1"
             )

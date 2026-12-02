@@ -38,8 +38,9 @@ def csv_path(tmp_path):
     path = tmp_path / "mtsamples.csv"
     with path.open("w", encoding="utf-8", newline="") as fh:
         writer = csv.writer(fh)
-        writer.writerow(["", "description", "medical_specialty", "sample_name",
-                         "transcription", "keywords"])
+        writer.writerow(
+            ["", "description", "medical_specialty", "sample_name", "transcription", "keywords"]
+        )
         for i, body in enumerate(FAKE_BODIES):
             writer.writerow([i, "desc", "Testing", f"Sample {i}", body, ""])
         writer.writerow([99, "desc", "Testing", "Empty", "", ""])  # filtered out
@@ -70,8 +71,10 @@ def test_gold_spans_slice_exactly(csv_path):
 def test_base_prose_survives_injection(csv_path):
     [note] = build_benchmark(csv_path, 1, seed=2, injections=2)
     # Removing the injected fragments must give back the original transcript.
-    assert "Informed consent" in note.text or "acute distress" in note.text or (
-        "gradual improvement" in note.text
+    assert (
+        "Informed consent" in note.text
+        or "acute distress" in note.text
+        or ("gradual improvement" in note.text)
     )
     # Header identifiers are always present.
     types = {s.type for s in note.spans}

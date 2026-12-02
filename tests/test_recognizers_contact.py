@@ -58,6 +58,4 @@ def test_seven_digit_local_is_escalation_band():
 
 def test_ssn_shape_not_matched_as_phone():
     # 3-2-4 grouping is an SSN, not a NANP number
-    assert all(
-        e.text != "123-45-6789" for e in PhoneFaxRecognizer().analyze("ssn 123-45-6789")
-    )
+    assert all(e.text != "123-45-6789" for e in PhoneFaxRecognizer().analyze("ssn 123-45-6789"))

@@ -38,9 +38,7 @@ def test_out_and_report_files(tmp_path):
     src.write_text(NOTE, encoding="utf-8")
     out = tmp_path / "clean.txt"
     report = tmp_path / "report.json"
-    result = runner.invoke(
-        app, ["scrub", str(src), "--out", str(out), "--report", str(report)]
-    )
+    result = runner.invoke(app, ["scrub", str(src), "--out", str(out), "--report", str(report)])
     assert result.exit_code == 0
     assert "[MRN_1]" in out.read_text(encoding="utf-8")
     assert json.loads(report.read_text(encoding="utf-8"))["source"] == str(src)
