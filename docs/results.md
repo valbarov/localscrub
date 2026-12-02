@@ -1,5 +1,42 @@
 # Evaluation results
 
+## Update 2026-12-01: label-anchored names and NER re-checks
+
+Stage 1 now detects names that fill a header field (`Patient: ...`,
+`Signed by: ...`), and the NER extra re-checks line starts, letter case and
+split addresses. The tables further down were measured on 2026-08-16 and do
+**not** include these changes. Only the two CPU configurations were
+re-measured; the LLM and Presidio rows were not re-run.
+
+Redaction recall, before → after:
+
+| corpus | stage 1 | stage 1 + NER (`obi/deid_roberta_i2b2`) |
+|---|---|---|
+| template, 500 notes, seed 42 | 0.66 → 0.716 | 0.938 → 0.997 |
+| MTSamples injection, 100 notes, seed 42 | 0.62 → 0.766 | 0.999 → 0.999 |
+| MedDeID en-US, 150 notes, 778 gold spans | 0.380 → 0.566 | 0.850 → 0.933 |
+| MedDeID en-US, converted with `--strip-titles` | 0.581 | 0.961 |
+
+- **Stage 1** finds 20% of template names, 43% of MTSamples names and 39%
+  of MedDeID names, at relaxed precision 1.00 on all three corpora. These
+  are the header-field names only; names in prose still need a model.
+- **NER, template corpus**: NAME strict F1 0.83 → 0.97 and GEO fully
+  redacted 0.70 → 0.96. Most of the earlier gap was clipped first names and
+  addresses split after the house number.
+- **NER, MTSamples**: recall was already at the ceiling. NAME relaxed
+  precision moves 0.81 → 0.80.
+- **MedDeID** ([dataset](https://huggingface.co/datasets/stighellemans/meddeid-english-synthetic-benchmark),
+  CC BY 4.0) is an external synthetic gold set, converted with
+  `scripts/convert_meddeid.py`. It annotates titles and credentials as part
+  of a name; `--strip-titles` scores names by the i2b2 convention.
+- **Cost**: the re-checks add model calls. One run each on a laptop on
+  battery, model load included: MTSamples 152 s → 252 s for 100 notes,
+  MedDeID 173 s → 232 s for 150 notes. These timings are not comparable
+  with the latency columns below, which come from earlier runs.
+  `NerRecognizer(case_recheck=False)` turns the letter-case pass off.
+
+## Earlier results
+
 Last measured 2026-08-16, after the NER spillover/label fixes and the
 ADR 0002 containment amendment. Latency = wall clock / notes for the run
 as executed, model load included. Against the synthetic corpus. Reproduce with:
@@ -160,7 +197,8 @@ Reading it:
   after the spillover-recheck and middle-initial fixes). A boundary-repair
   pass or fine-tune has a clear target in each.
 - **Stage-1 NAME/GEO zeros are by design** (ADR 0001) — they are what the
-  extras exist to close. The structured-identifier rows stay at 1.00 in
+  extras exist to close. (Since 2026-12-01 stage 1 does find
+  label-anchored names; see the update at the top.) The structured-identifier rows stay at 1.00 in
   every configuration: the additive merge (ADR 0002) never lets a model
   overrule a rule.
 - **URL strict = 0.00** in all configs: `UrlRecognizer` swallows

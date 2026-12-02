@@ -61,8 +61,9 @@ result.escalations   # spans stage 1 couldn't settle — stage 2's work queue
 ```
 
 Stage 1 (rules) currently detects: emails, phone/fax numbers, SSNs, credit
-cards (Luhn-validated), IP addresses, URLs, dates and ages over 89, and
-labeled MRN / health-plan / account identifiers. Uncertain or ambiguous spans
+cards (Luhn-validated), IP addresses, URLs, dates and ages over 89,
+labeled MRN / health-plan / account identifiers, and names that fill a
+header field (`Patient: ...`, `Signed by: ...`). Uncertain or ambiguous spans
 are redacted fail-closed *and* flagged for stage-2 adjudication. The `[ner]`
 extra (`pip install 'localscrub[ner]'`, then `--ner`) adds a pretrained
 clinical NER model for person, facility, and employer names and places,

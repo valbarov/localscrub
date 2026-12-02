@@ -4,6 +4,13 @@ The comparison this project exists to win — and to report honestly where it
 doesn't. Everything here runs on one machine, on public or synthetic data,
 and is exactly reproducible.
 
+> **2026-12-01:** the localscrub stage 1 and stage 1 + NER rows below predate
+> the label-anchored name recognizer and the NER re-checks. Current numbers
+> for those two configurations are at the top of [results.md](results.md):
+> stage 1 redaction recall is now 0.716 (template) and 0.766 (MTSamples),
+> and stage 1 + NER is 0.997 and 0.999. Presidio and the LLM rows were not
+> re-run.
+
 ## Systems compared
 
 | system | what it is | where your data goes |

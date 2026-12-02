@@ -17,7 +17,8 @@ Pt reachable at [PHONE_1], MRN [MRN_1], seen [DATE_1].
 
 This tier catches structured identifiers — phones, faxes, emails, SSNs,
 MRNs, health-plan and account numbers, dates, ages over 89, URLs, IPs,
-credit cards — with calibrated confidence, and **fail-closed handling of
+credit cards, and names that fill a header field (`Patient: ...`) — with
+calibrated confidence, and **fail-closed handling of
 what it can't settle**: ambiguous spans are redacted *and* flagged for
 stage-2 review rather than silently passed through.
 
