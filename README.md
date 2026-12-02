@@ -78,6 +78,13 @@ All 18 HIPAA Safe Harbor identifier categories (45 CFR 164.514(b)(2)), plus
 generic PII that matters in practice: credit cards, passports, national IDs,
 and leaked credentials/secrets. See `src/localscrub/entities.py`.
 
+## Contributing and support
+
+Bug reports and pull requests are welcome: see
+[CONTRIBUTING.md](CONTRIBUTING.md). Where to ask questions, what response to
+expect, supported versions and how to report a security problem are in
+[SUPPORT.md](SUPPORT.md). Never post real patient data in an issue.
+
 ## License
 
 Apache-2.0 — see [LICENSE](LICENSE).
