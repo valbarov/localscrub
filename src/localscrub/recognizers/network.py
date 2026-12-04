@@ -11,19 +11,26 @@ from localscrub.recognizers.base import Pattern, RegexRecognizer
 
 _VERSION_PREFIX = re.compile(r"(?:\bversion\.?\s*|\bv\.?\s*)$", re.IGNORECASE)
 
+#: URL characters in runs; punctuation is kept only between runs, never at the end
+_URL_CHAR = r"[^\s<>\"')\].,;:!?]"
+_URL_BODY = rf"{_URL_CHAR}+(?:[.,;:!?]+{_URL_CHAR}+)*"
+
 
 class UrlRecognizer(RegexRecognizer):
     """Scheme-full URLs at high confidence; bare ``www.`` hosts a notch lower.
 
     Bare domains without a scheme or ``www.`` are deliberately out of scope
     for stage 1 — too noisy for a rules pass.
+
+    A URL never ends in ``.,;:!?``: punctuation after it belongs to the
+    sentence (``see https://example.org/a.``).
     """
 
     name: ClassVar[str] = "url"
     entity_type: ClassVar[EntityType] = EntityType.URL
     patterns: ClassVar[tuple[Pattern, ...]] = (
-        Pattern(re.compile(r"https?://[^\s<>\"')\]]+"), confidence=0.90),
-        Pattern(re.compile(r"\bwww\.[^\s<>\"')\]]+"), confidence=0.75),
+        Pattern(re.compile(rf"https?://{_URL_BODY}"), confidence=0.90),
+        Pattern(re.compile(rf"\bwww\.{_URL_BODY}"), confidence=0.75),
     )
 
 
