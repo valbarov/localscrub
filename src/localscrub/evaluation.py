@@ -12,8 +12,10 @@ span and vice versa, so a double detection cannot inflate recall.
 
 Separately, **redaction recall** is the safety number: the fraction of gold
 spans whose every character is removed from the output, whether by an
-accepted entity or a fail-closed escalation, regardless of the type either
-was assigned. A system can have poor typing and still redact safely.
+accepted entity or a fail-closed (redacted) escalation, regardless of the
+type either was assigned. A system can have poor typing and still redact
+safely. Only what was really redacted counts: a flagged span that stays in
+the output earns nothing.
 """
 
 from __future__ import annotations
@@ -165,7 +167,8 @@ class NotePrediction:
 
     ``spans`` are the typed detections; ``removed`` are the character
     intervals absent from the system's redacted output (for the cascade
-    that is entities plus fail-closed escalations; for an external
+    that is ``ScrubResult.entities``, which already holds the fail-closed
+    escalations when ``redact_escalated`` is on; for an external
     baseline it is usually just its detections). Keeping the two separate
     lets redaction recall credit an untyped removal that typed matching
     would not.
@@ -283,9 +286,9 @@ def evaluate(
                             RuntimeWarning,
                             stacklevel=2,
                         )
+        # Exactly the spans apply_redactions replaced. An escalation span is
+        # not added on its own: it counts only where an entity redacted it.
         removed = [(e.start, e.end) for e in result.entities]
-        if cfg.redact_escalated:
-            removed += [(e.start, e.end) for e in result.escalations]
         predictions.append(
             NotePrediction(
                 spans=tuple((e.type, e.start, e.end) for e in result.entities),
