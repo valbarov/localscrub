@@ -2,10 +2,11 @@ import json
 
 import pytest
 
-from localscrub.analyzer import apply_stage2, scrub
+from localscrub.analyzer import ScrubResult, apply_stage2, scrub
 from localscrub.entities import Entity, EntityType, Stage
 from localscrub.evaluation import evaluate
 from localscrub.llm import OllamaError
+from localscrub.redact import apply_redactions
 from localscrub.stage2 import STAGE2_TYPES, LlmExtractor
 
 NOTE = (
@@ -122,14 +123,99 @@ def test_containing_extraction_supersedes_stage1_fragment():
     assert "Contact test@example.com" not in result.redacted
 
 
-def test_partially_overlapping_extraction_still_dropped():
-    # "test@example" overlaps the EMAIL entity without containing it; the
-    # stage-1 detection keeps its boundaries and the stage-2 span is dropped.
+def test_partially_overlapping_extraction_merges_into_union():
+    # "Contact test@example" overlaps the EMAIL entity without containing it.
+    # Dropping it would leak "Contact "; the union is redacted under the
+    # stage-1 entity's type, confidence and stage.
     client = FakeClient(reply_with(("OTHER_UNIQUE_ID", "Contact test@example")))
     result = scrub(NOTE, stage2=LlmExtractor(client))
-    [email] = [e for e in result.entities if e.text == "test@example.com"]
-    assert email.type is EntityType.EMAIL
-    assert not any(e.stage is Stage.LLM for e in result.entities)
+    [union] = [e for e in result.entities if e.text == "Contact test@example.com"]
+    assert union.type is EntityType.EMAIL
+    assert union.stage is Stage.RULES
+    assert not any(e.text == "test@example.com" for e in result.entities)
+    assert result.redacted.endswith("[EMAIL_1].")
+    assert "Contact" not in result.redacted
+
+
+class FixedStage2:
+    def __init__(self, *entities):
+        self.entities = entities
+
+    def extract(self, text, escalations=()):
+        return self.entities
+
+
+def llm(text, snippet, etype=EntityType.OTHER_UNIQUE_ID):
+    start = text.index(snippet)
+    return Entity(etype, start, start + len(snippet), snippet, 0.85, Stage.LLM)
+
+
+def rules(text, snippet, etype, conf=0.9):
+    start = text.index(snippet)
+    return Entity(etype, start, start + len(snippet), snippet, conf, Stage.RULES)
+
+
+def stage1_result(text, *entities):
+    redacted, placeholders = apply_redactions(text, entities)
+    return ScrubResult(text, redacted, tuple(entities), (), placeholders)
+
+
+def test_partial_stage2_overlap_redacts_phone_extension():
+    text = "Call 555-0142 ext 22 today."
+    base = stage1_result(text, rules(text, "555-0142", EntityType.PHONE))
+    assert base.redacted == "Call [PHONE_1] ext 22 today."
+    result = apply_stage2(base, FixedStage2(llm(text, "0142 ext 22", EntityType.PHONE)))
+    assert result.redacted == "Call [PHONE_1] today."
+    [phone] = result.entities
+    assert phone.type is EntityType.PHONE
+    assert (phone.text, phone.stage) == ("555-0142 ext 22", Stage.RULES)
+
+
+def test_stage2_span_bridging_two_entities_merges_them():
+    text = "IDs AB-12 and CD-34 here."
+    base = stage1_result(
+        text,
+        rules(text, "AB-12", EntityType.ACCOUNT_NUMBER, 0.85),
+        rules(text, "CD-34", EntityType.MRN, 0.95),
+    )
+    result = apply_stage2(base, FixedStage2(llm(text, "12 and CD")))
+    [union] = result.entities
+    assert union.text == "AB-12 and CD-34"
+    assert union.type is EntityType.MRN  # best-confidence stage-1 entity
+    assert result.redacted == "IDs [MRN_1] here."
+
+
+def test_stage2_span_inside_stage1_entity_adds_nothing():
+    text = "Call 555-0142 today."
+    base = stage1_result(text, rules(text, "555-0142", EntityType.PHONE))
+    result = apply_stage2(base, FixedStage2(llm(text, "0142")))
+    assert result.entities == base.entities
+    assert result.redacted == base.redacted
+
+
+def test_overlapping_stage2_spans_merge_with_each_other():
+    text = "He worked at the old mill on Pine Road."
+    base = stage1_result(text)
+    result = apply_stage2(
+        base, FixedStage2(llm(text, "the old mill"), llm(text, "mill on Pine Road"))
+    )
+    [union] = result.entities
+    assert union.text == "the old mill on Pine Road"
+    assert result.redacted == "He worked at [OTHER_UNIQUE_ID_1]."
+
+
+def test_stage2_union_never_unredacts():
+    text = "Call 555-0142 ext 22, fax 555-0199."
+    base = stage1_result(
+        text,
+        rules(text, "555-0142", EntityType.PHONE),
+        rules(text, "555-0199", EntityType.FAX),
+    )
+    result = apply_stage2(base, FixedStage2(llm(text, "0142 ext 22, fax 555")))
+    covered = {i for e in result.entities for i in range(e.start, e.end)}
+    for e in base.entities:
+        assert set(range(e.start, e.end)) <= covered
+    assert result.redacted == "Call [PHONE_1]."
 
 
 def test_confirmed_escalation_is_resolved():

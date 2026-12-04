@@ -1,6 +1,7 @@
 # ADR 0002: Stage-2 LLM interface — verbatim snippets, additive merge
 
-- **Status:** accepted (amended 2026-08-16: containment supersedes)
+- **Status:** accepted (amended 2026-08-16: containment supersedes;
+  amended 2026-12-04: partial overlap merges)
 - **Date:** 2026-07-28
 
 ## Context
@@ -38,6 +39,21 @@ wins — and the merge still only ever redacts more, never less. The
 superseded fragments' placeholder types are lost in favor of the stage-2
 type; that is the same typing-quality bound the Consequences section
 already accepts.
+
+**Amendment (2026-12-04) — partial overlap merges.** The 2026-08-16 rule
+still dropped a stage-2 span that partly overlaps a stage-1 entity
+(neither contains the other), so `[PHONE_1] ext 22` kept the " ext 22"
+the model flagged: the same partial leak, from the other side. Now such a
+span (or one that bridges several stage-1 entities) merges with them into
+one entity over the union span. Stage 1 still wins the label: the union
+keeps the type, confidence and stage of the best stage-1 entity it
+touches. A stage-2 span already covered by stage-1 entities still adds
+nothing, and strict containment still supersedes as above. Every
+character any stage-2 span covers is now redacted, and the merge still
+only ever redacts more, never less. Stage 1 follows the same rule for its
+own overlapping candidates (`Analyzer.analyze`): a lower-ranked candidate
+loses the label but not the characters it covers, as long as it would be
+redacted on its own.
 
 ## Rationale
 
