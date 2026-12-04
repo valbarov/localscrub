@@ -62,8 +62,9 @@ result.escalations   # spans stage 1 couldn't settle — stage 2's work queue
 
 Stage 1 (rules) currently detects: emails, phone/fax numbers, SSNs, credit
 cards (Luhn-validated), IP addresses, URLs, dates and ages over 89,
-labeled MRN / health-plan / account identifiers, and names that fill a
-header field (`Patient: ...`, `Signed by: ...`). Uncertain or ambiguous spans
+labeled MRN / health-plan / account / license / accession identifiers, and
+names that fill a header field (`Patient: ...`, `Signed by: ...`). Uncertain
+or ambiguous spans
 are redacted fail-closed *and* flagged for stage-2 adjudication. The `[ner]`
 extra (`pip install 'localscrub[ner]'`, then `--ner`) adds a pretrained
 clinical NER model for person, facility, and employer names and places,
@@ -75,9 +76,15 @@ narrative identifiers and escalation adjudication; see
 
 ## Entity coverage
 
-All 18 HIPAA Safe Harbor identifier categories (45 CFR 164.514(b)(2)), plus
-generic PII that matters in practice: credit cards, passports, national IDs,
-and leaked credentials/secrets. See `src/localscrub/entities.py`.
+The entity taxonomy (`src/localscrub/entities.py`) names all 18 HIPAA Safe
+Harbor identifier categories (45 CFR 164.514(b)(2)) plus credit cards,
+passports, national IDs and secrets, but not all of them are detected.
+By default stage 1 detects the 14 types listed above. Names in prose and
+addresses, cities and ZIP codes need `--ner` or `--llm`. Vehicle, device
+and biometric identifiers, passports, national IDs and secrets have no
+rule or NER coverage; only stage 2 may return them, and that is not
+measured. The per-type table with format limits is in
+[docs/coverage.md](docs/coverage.md).
 
 ## Contributing and support
 

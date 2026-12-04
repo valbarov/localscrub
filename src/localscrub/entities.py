@@ -1,8 +1,10 @@
 """Entity taxonomy for localscrub.
 
-Covers the 18 HIPAA Safe Harbor identifier categories
+Names the 18 HIPAA Safe Harbor identifier categories
 (45 CFR 164.514(b)(2)(i)(A)-(R)) plus generic PII types that fall outside
 HIPAA but matter in practice (payment cards, passports, leaked credentials).
+A type listed here is not necessarily detected: which tier detects which
+type is in docs/coverage.md (kept honest by tests/test_coverage_doc.py).
 
 FULL_FACE_PHOTO cannot occur in text input; it is kept so entity reports can
 state Safe Harbor coverage explicitly ("category Q: not applicable to text").
