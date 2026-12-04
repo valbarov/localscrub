@@ -14,13 +14,20 @@ Cascade into stage 2 with a local model:
 >>> scrub(text, stage2=LlmExtractor()).redacted         # doctest: +SKIP
 """
 
+from importlib.metadata import PackageNotFoundError, version
+
 from localscrub.analyzer import Analyzer, Escalation, ScrubResult, apply_stage2, scrub
 from localscrub.config import ScrubConfig
 from localscrub.entities import SAFE_HARBOR, Entity, EntityType, Stage
 from localscrub.llm import OllamaClient, OllamaError
 from localscrub.stage2 import LlmExtractor
 
-__version__ = "0.2.1"
+# One source of truth: the version in pyproject.toml, read from the installed
+# package metadata. A bare source tree (not installed) has no metadata.
+try:
+    __version__ = version("localscrub")
+except PackageNotFoundError:  # pragma: no cover - only outside an install
+    __version__ = "0+unknown"
 
 __all__ = [
     "SAFE_HARBOR",

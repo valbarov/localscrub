@@ -32,12 +32,20 @@ localscrub scrub notes.txt --llm                # + stage 2: local LLM via Ollam
 localscrub scrub notes.txt --ner                # + pretrained clinical NER (CPU)
 localscrub scrub notes.txt --ner --ner-backend onnx   # same model, int8 ONNX: ~3x faster
 localscrub scrub notes.txt --ner --ner-model OpenMed/OpenMed-PII-SuperClinical-Small-44M-v1  # 44M model, sharper names
+localscrub scrub notes/ -r --out-dir clean/ --ner   # batch: a folder tree, model loaded once
+localscrub scrub notes.txt --encoding cp1252        # input that is not UTF-8
 
 localscrub synth -n 500 --seed 42 -o data/corpora/dev.jsonl   # synthetic eval corpus
 localscrub synth -n 500 --seed 42 --diversify -o dev.jsonl    # + local-LLM paraphrase (Ollama)
 localscrub mtsamples --fetch -n 100 --seed 42 -o mts.jsonl    # injection benchmark: real prose
 localscrub eval data/corpora/dev.jsonl                        # per-entity precision/recall
+localscrub --version                                          # or: python -m localscrub --version
 ```
+
+Exit codes: 0 success, 1 runtime failure (IO, model or Ollama; in batch mode,
+any failed file), 2 usage error, 3 `--fail-on-detect` found something.
+Batch-mode rules (no overwrite of inputs, failed files, what the summary
+prints) and encodings: [quickstart](docs/quickstart.md#many-files-in-one-run).
 
 Current accuracy numbers (including what stage 1 honestly cannot catch yet)
 live in [docs/results.md](docs/results.md). On our benchmark of authentic

@@ -96,6 +96,67 @@ localscrub scrub note.txt --audit audit.jsonl  # append-only audit log (offsets,
 localscrub scrub note.txt --fail-on-detect     # CI gate: exit 3 if anything found
 ```
 
+## Many files in one run
+
+Give `scrub` a folder (or several files) and an output folder. The analyzer,
+the NER model and the stage-2 client are built once for the whole run, so
+`--ner` and `--llm` do not reload a model per file:
+
+```bash
+localscrub scrub notes/ --out-dir clean/                    # notes/*.txt -> clean/*.txt
+localscrub scrub notes/ -r --glob '*.md' --out-dir clean/   # subfolders too, other pattern
+localscrub scrub a.txt b.txt --out-dir clean/ --reports --audits --ner
+localscrub scrub notes/ -r --report-only --fail-on-detect   # CI gate over a tree, writes nothing
+```
+
+The rules:
+
+- Each output keeps its name relative to the input folder (`notes/2024/x.txt`
+  becomes `clean/2024/x.txt`). Folders are scanned with `--glob` (default
+  `*.txt`); `-r`/`--recursive` adds subfolders.
+- `--reports` writes `<name>.report.json` and `--audits` appends to
+  `<name>.audit.jsonl`, next to each output. `--out`, `--report`, `--audit`
+  and `--json` are for one input and are refused in batch mode.
+- localscrub never overwrites an input: an output folder equal to the input
+  folder, or any output path that is also an input, is refused (exit 2). An
+  output folder inside the input tree is left out of the scan, so a second
+  run does not scrub its own outputs.
+- A file that fails (unreadable, wrong encoding, stage-2 error) is reported
+  on stderr and skipped; the run goes on. Every file is written under a
+  temporary name and renamed at the end, so a failed file leaves nothing in
+  the output folder. If any file failed, the run exits 1.
+- File names can be PHI too. The summary line on stderr holds counts only:
+  `3 of 4 files scrubbed, 1 failed; 12 entities, 2 escalations`. An error
+  line names the file it is about (on your terminal). A batch audit log
+  has `"source": null`: it stays free of text and file names. A batch
+  report's `source` is the relative name; the report already holds the
+  identifier text, so keep it as safe as the notes.
+
+## Encodings
+
+Files are read as UTF-8, and a leading byte-order mark is dropped. For
+other encodings, say so; a file that does not decode stops with the byte
+offset of the first bad byte, never with its text:
+
+```bash
+localscrub scrub old-export.txt --encoding cp1252
+```
+
+Text on stdin uses your console's encoding unless you pass `--encoding`.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success. |
+| 1 | Runtime failure: an input or output cannot be read or written, the NER model cannot load, the Ollama backend fails; in batch mode, any file failed. |
+| 2 | Usage error: a bad option value (`--threshold` below 0.4, an unknown `--encoding`, an `--ollama-host` that is not an http(s) URL) or a bad combination. |
+| 3 | `--fail-on-detect` found something. A failure (1) wins over 3. |
+
+Errors are one line on stderr. They name the option or path and the reason,
+never note text or model replies. `localscrub --version` (or
+`python -m localscrub --version`) prints the installed version.
+
 From Python:
 
 ```python
