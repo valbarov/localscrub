@@ -50,5 +50,24 @@ def test_labeled_account_number(text, expected):
     assert entity.text == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # longer than the old 17-character maximum: taken whole, never cut
+        ("account number: 0001-1122-2333-4445-55 open", "0001-1122-2333-4445-55"),
+        ("acct #123456789012345678901234", "123456789012345678901234"),
+        # at the old limits: unchanged
+        ("acct #12345", "12345"),
+        ("acct #12345678901234567 open", "12345678901234567"),
+        # trailing punctuation is not part of the value
+        ("acct #123456789012345678901234.", "123456789012345678901234"),
+        ("Account No. 0001-1122-2333-4445-55, closed", "0001-1122-2333-4445-55"),
+    ],
+)
+def test_long_account_number_taken_whole(text, expected):
+    [entity] = AccountNumberRecognizer().analyze(text)
+    assert entity.text == expected
+
+
 def test_account_prose_not_matched():
     assert AccountNumberRecognizer().analyze("the account balance is high") == []

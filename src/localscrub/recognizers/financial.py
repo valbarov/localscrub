@@ -60,7 +60,8 @@ class AccountNumberRecognizer(RegexRecognizer):
     """Labeled account numbers — the label is the evidence.
 
     The value must contain at least one digit so prose after the label
-    ("account balance") is never mistaken for an identifier.
+    ("account balance") is never mistaken for an identifier. There is no
+    maximum length: a longer value is taken whole, never cut.
     """
 
     name: ClassVar[str] = "account_number"
@@ -69,7 +70,7 @@ class AccountNumberRecognizer(RegexRecognizer):
         Pattern(
             re.compile(
                 r"\b(?:account|acct)\.?\s*(?:number|no\.?|#)?\s*[:#]?\s*"
-                r"(?P<id>(?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,17})",
+                r"(?P<id>(?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,})",
                 re.IGNORECASE,
             ),
             confidence=0.85,
