@@ -8,7 +8,7 @@ from localscrub.entities import Entity, EntityType, Stage
 from localscrub.evaluation import evaluate
 from localscrub.llm import OllamaError
 from localscrub.redact import apply_redactions
-from localscrub.stage2 import STAGE2_TYPES, LlmExtractor
+from localscrub.stage2 import STAGE2_TYPES, ExtractionStats, LlmExtractor
 
 NOTE = (
     "Pt Alma Quimby seen by Dr. Otto Fenwick. Alma Quimby lives at "
@@ -54,8 +54,194 @@ def test_extractor_skips_absent_and_invalid_items():
             ("GEO_SUBDIVISION", "Cedar Vale, OH 44120"),
         )
     )
-    [entity] = LlmExtractor(client).extract(NOTE)
+    extractor = LlmExtractor(client)
+    [entity] = extractor.extract(NOTE)
     assert entity.type is EntityType.GEO_SUBDIVISION
+    assert extractor.last_stats == ExtractionStats(items=5, located=1, unmatched=1, invalid=3)
+
+
+# --- tolerant snippet matching ------------------------------------------------
+
+
+def found(note, *snippets, etype="NAME"):
+    """(entities, stats) for a reply listing ``snippets``; checks offsets are exact."""
+    extractor = LlmExtractor(FakeClient(reply_with(*((etype, s) for s in snippets))))
+    entities = extractor.extract(note)
+    for e in entities:
+        assert note[e.start : e.end] == e.text
+    return entities, extractor.last_stats
+
+
+def test_snippet_matches_other_letter_case():
+    note = "QUIMBY, ALMA\nPt Alma Quimby seen; quimby family history noted."
+    entities, stats = found(note, "Quimby")
+    # a capitalized snippet needs a capital in the note: lowercase "quimby" is skipped
+    assert [e.text for e in entities] == ["QUIMBY", "Quimby"]
+    assert entities[0].start == 0
+    assert stats.unmatched == 0
+
+
+def test_lowercase_snippet_matches_any_case():
+    entities, _ = found("Seen at CEDAR VALE clinic, Cedar Vale.", "cedar vale", etype="NAME")
+    assert [e.text for e in entities] == ["CEDAR VALE", "Cedar Vale"]
+
+
+@pytest.mark.parametrize("gap", ["\n", "\r\n", "  ", "\t", " ", " \r\n\t ", " \n"], ids=repr)
+def test_whitespace_run_matches_any_whitespace_run(gap):
+    note = f"Lives at 123 Elm Street{gap}Springfield since 2019."
+    [entity], stats = found(note, "123 Elm Street Springfield", etype="GEO_SUBDIVISION")
+    assert entity.text == f"123 Elm Street{gap}Springfield"
+    assert entity.start == note.index("123")
+    assert stats.unmatched == 0
+
+
+def test_snippet_whitespace_also_tolerant():
+    # the model's own line break / NBSP / padding must not stop a match
+    note = "Lives at 123 Elm Street Springfield."
+    [entity], _ = found(note, " 123 Elm Street\nSpringfield ", etype="GEO_SUBDIVISION")
+    assert entity.text == "123 Elm Street Springfield"
+
+
+def test_snippet_never_matches_inside_a_word():
+    note = "Seen May 3. Maybe better by May. Mayor visited; dismayed. MAY 3 recheck."
+    entities, _ = found(note, "May", etype="DATE")
+    assert [(e.start, e.text) for e in entities] == [
+        (5, "May"),
+        (note.index("by May") + 3, "May"),
+        (note.index("MAY"), "MAY"),
+    ]
+    redacted = scrub(note, stage2=LlmExtractor(FakeClient(reply_with(("DATE", "May"))))).redacted
+    assert "Maybe" in redacted and "Mayor" in redacted and "dismayed" in redacted
+
+
+def test_capitalized_snippet_skips_lowercase_common_word():
+    note = "Pt may resume diet. Follow up in May."
+    entities, _ = found(note, "May", etype="DATE")
+    assert [e.start for e in entities] == [note.index("May.")]
+
+
+def test_snippet_with_digits_respects_number_boundaries():
+    note = "Seen May 3, May 31 and May 30."
+    entities, _ = found(note, "May 3", etype="DATE")
+    assert [e.start for e in entities] == [5]
+    # a letter next to a digit is a boundary: a glued label does not block an ID
+    [mrn], _ = found("MRN1234 and ref 912345.", "1234", etype="MRN")
+    assert (mrn.start, mrn.text) == (3, "1234")
+
+
+def test_short_snippet_is_case_sensitive_and_word_bounded():
+    note = "Al moved from AL to Alabama, per Smith et al. Al agrees."
+    entities, _ = found(note, "Al")
+    assert [e.start for e in entities] == [0, note.index("Al agrees")]
+
+
+def test_unicode_case_variants():
+    note = "JOSÉ PEÑA. Pt José Peña, son of josé."
+    entities, _ = found(note, "José Peña")
+    assert [e.text for e in entities] == ["JOSÉ PEÑA", "José Peña"]
+
+
+@pytest.mark.parametrize(
+    ("note", "snippet", "expected"),
+    [
+        ("Lives at 9 Große Straße, Cedar Vale.", "STRASSE", "Straße"),
+        ("Lives at 9 GROSSE STRASSE, Cedar Vale.", "Straße", "STRASSE"),
+        ("Lives at 9 Große Straße, Cedar Vale.", "große straße", "Große Straße"),
+    ],
+)
+def test_casefold_length_changes_keep_exact_offsets(note, snippet, expected):
+    [entity], _ = found(note, snippet, etype="GEO_SUBDIVISION")
+    assert entity.text == expected
+    assert entity.start == note.index(expected)
+
+
+def test_offsets_exact_after_expanding_characters():
+    # "ß" and "İ" fold to two characters each; later offsets must not drift
+    note = "Straße İzmir ßß. Dr. Otto Fenwick, then FENWICK again."
+    entities, _ = found(note, "Fenwick")
+    assert [(e.start, e.text) for e in entities] == [
+        (note.index("Fenwick"), "Fenwick"),
+        (note.index("FENWICK"), "FENWICK"),
+    ]
+
+
+def test_trailing_and_wrapping_punctuation_is_optional():
+    note = "Pt Alma Quimby seen. Spoke with Alma Quimby."
+    entities, stats = found(note, "Alma Quimby.", '"Alma Quimby"')
+    assert [e.start for e in entities] == [3, note.index("with") + 5]
+    assert entities[-1].text == "Alma Quimby."  # the fuller form wins where it occurs
+    assert stats.unmatched == 0
+
+
+def test_punctuation_only_snippet_is_invalid():
+    entities, stats = found(NOTE, ".", '""')
+    assert entities == ()
+    assert (stats.invalid, stats.unmatched) == (2, 0)
+
+
+def test_exact_matches_still_match():
+    # everything that matched before as a whole word still matches, same span
+    for snippet in ("Alma Quimby", "Otto Fenwick", "12 Alder St", "Cedar Vale, OH 44120", "Dr."):
+        entities, _ = found(NOTE, snippet)
+        assert {e.start for e in entities} == {
+            m.start() for m in re.finditer(re.escape(snippet), NOTE)
+        }
+
+
+def test_many_repeated_occurrences():
+    note = "Alma Quimby; " * 500
+    entities, _ = found(note, "Alma Quimby")
+    assert len(entities) == 500
+    assert [e.start for e in entities] == [i * 13 for i in range(500)]
+
+
+def test_unmatched_and_invalid_items_are_counted_not_raised():
+    reply = json.dumps(
+        {
+            "entities": [
+                {"type": "NAME", "text": "Alma Quimby"},
+                {"type": "NAME", "text": "A. Quimby"},  # paraphrased: occurs nowhere
+                {"type": "DATE", "text": "March 3rd"},  # normalized: occurs nowhere
+                {"type": "NAME", "text": 1947},  # non-string text
+                {"type": "NAME", "text": None},
+                {"type": ["NAME"], "text": "Alma"},  # unhashable type
+                {"type": "NAME"},  # no text at all
+                "Alma Quimby",  # not an object
+                42,
+            ]
+        }
+    )
+    extractor = LlmExtractor(FakeClient(reply))
+    entities = extractor.extract(NOTE)
+    assert {e.text for e in entities} == {"Alma Quimby"}
+    assert extractor.last_stats == ExtractionStats(items=9, located=1, unmatched=2, invalid=6)
+
+
+def test_stats_reset_when_extraction_fails():
+    extractor = LlmExtractor(FakeClient(reply_with(("NAME", "Nobody"))))
+    extractor.extract(NOTE)
+    assert extractor.last_stats.unmatched == 1
+    extractor.client = FakeClient("not json")
+    with pytest.raises(OllamaError):
+        extractor.extract(NOTE)
+    assert extractor.last_stats is None
+
+
+def test_matching_50kb_note_with_50_snippets_is_fast():
+    import time
+
+    names = [f"Zorvan{chr(65 + i % 26)}{chr(97 + i // 26)}x Quell" for i in range(50)]
+    filler = "Pt seen in clinic today; vitals stable, Straße review pending. "
+    note = "".join(f"{filler}{names[i % 50].upper()}. " for i in range(650))
+    assert len(note) >= 50_000
+    snippets = [*names[:40], *(f"Absent{i} Person" for i in range(10))]
+    start = time.perf_counter()
+    entities, stats = found(note, *snippets)
+    elapsed = time.perf_counter() - start
+    assert elapsed < 2.0  # about 0.1 s on a laptop; loose bound for slow CI
+    assert stats.unmatched == 10
+    assert {e.text for e in entities} <= {n.upper() for n in names}
+    assert len({e.text for e in entities}) == 40
 
 
 def test_extractor_raises_on_malformed_reply():

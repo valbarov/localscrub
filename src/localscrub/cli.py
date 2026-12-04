@@ -89,6 +89,25 @@ def _read_input(path: Path | None) -> tuple[str, str]:
         raise typer.Exit(1) from exc
 
 
+def _warn_stage2_drops(stage2: LlmExtractor) -> None:
+    """Counts of model items that redacted nothing — numbers only, never text."""
+    stats = stage2.last_stats
+    if stats is None:
+        return
+    if stats.unmatched:
+        noun = "snippet" if stats.unmatched == 1 else "snippets"
+        typer.secho(
+            f"stage 2: {stats.unmatched} {noun} not found in the text",
+            err=True,
+            fg=typer.colors.YELLOW,
+        )
+    if stats.invalid:
+        noun = "item" if stats.invalid == 1 else "items"
+        typer.secho(
+            f"stage 2: {stats.invalid} invalid {noun} skipped", err=True, fg=typer.colors.YELLOW
+        )
+
+
 @app.command()
 def scrub(
     path: Annotated[
@@ -164,6 +183,8 @@ def scrub(
     except OllamaError as exc:
         typer.secho(str(exc), err=True, fg=typer.colors.RED)
         raise typer.Exit(1) from exc
+    if stage2 is not None:
+        _warn_stage2_drops(stage2)
     report_data = build_report(result, source=source)
 
     if report is not None:

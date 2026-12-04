@@ -1,7 +1,8 @@
 # ADR 0002: Stage-2 LLM interface — verbatim snippets, additive merge
 
 - **Status:** accepted (amended 2026-08-16: containment supersedes;
-  amended 2026-12-04: partial overlap merges)
+  amended 2026-12-04: partial overlap merges; amended 2026-12-04: tolerant
+  snippet matching)
 - **Date:** 2026-07-28
 
 ## Context
@@ -54,6 +55,25 @@ only ever redacts more, never less. Stage 1 follows the same rule for its
 own overlapping candidates (`Analyzer.analyze`): a lower-ranked candidate
 loses the label but not the characters it covers, as long as it would be
 redacted on its own.
+
+**Amendment (2026-12-04) — tolerant snippet matching.** Exact substring
+search left `QUIMBY, ALMA` in the output when the model returned "Quimby",
+dropped "123 Elm Street Springfield" when the note had a line break there,
+and matched "May" inside "Maybe". A snippet now matches case-insensitively
+(full Unicode case folding, offsets mapped back to the original text), with
+any whitespace run matching any whitespace run (newline, CRLF, tab, NBSP).
+A match may not start or end inside a word: a letter may not touch a
+letter, a digit may not touch a digit ("1234" still matches in "MRN1234").
+Two guards keep case folding from redacting common words: a snippet under
+3 characters matches case-sensitively ("Al" does not hit "AL" or "et al"),
+and a snippet that starts with a capital needs a capital at the match
+("May" does not hit the verb "may"; "MAY" still matches). Punctuation at
+the snippet's ends is optional: the snippet is searched as given and with
+it trimmed. Every exact whole-word match of the old rule still matches.
+A snippet that occurs nowhere, or a malformed item, is still dropped, but
+now counted on `LlmExtractor.last_stats` (counts only, no text) and shown
+by `localscrub scrub --llm` on stderr. Matching only decides which extra
+spans stage 2 adds, so the merge still never redacts less.
 
 ## Rationale
 
