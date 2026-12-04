@@ -172,6 +172,44 @@ def test_scrub_llm_failure_prints_no_note_text(monkeypatch, tmp_path):
     assert not report.exists() and not audit.exists()
 
 
+def test_scrub_llm_reports_unmatched_snippet_count(monkeypatch, tmp_path):
+    from localscrub.llm import OllamaClient
+
+    def generate(self, prompt, **kwargs):
+        return json.dumps(
+            {
+                "entities": [
+                    {"type": "NAME", "text": "Zelda Quimbleton"},
+                    {"type": "NAME", "text": "Z. Quimbleton"},  # paraphrased
+                    {"type": "DATE", "text": "9 March 1947"},  # normalized
+                    {"type": "NAME", "text": 1947},  # invalid
+                ]
+            }
+        )
+
+    monkeypatch.setattr(OllamaClient, "generate", generate)
+    audit = tmp_path / "audit.jsonl"
+    result = runner.invoke(app, ["scrub", "--llm", "--audit", str(audit)], input=f"Pt {MARKER}.")
+    assert result.exit_code == 0
+    assert "stage 2: 2 snippets not found in the text" in result.stderr
+    assert "stage 2: 1 invalid item skipped" in result.stderr
+    assert "Quimbleton" not in result.stderr and "1947" not in result.stderr
+    assert "Quimbleton" not in result.stdout
+    assert "Quimbleton" not in audit.read_text(encoding="utf-8")
+
+
+def test_scrub_llm_all_matched_prints_no_count(monkeypatch):
+    from localscrub.llm import OllamaClient
+
+    def generate(self, prompt, **kwargs):
+        return json.dumps({"entities": [{"type": "NAME", "text": "Zelda Quimbleton"}]})
+
+    monkeypatch.setattr(OllamaClient, "generate", generate)
+    result = runner.invoke(app, ["scrub", "--llm"], input=f"Pt {MARKER}.")
+    assert result.exit_code == 0
+    assert "stage 2:" not in result.stderr
+
+
 def test_eval_llm_failure_prints_no_note_text(monkeypatch, tmp_path):
     _malformed_llm(monkeypatch)
     corpus = tmp_path / "corpus.jsonl"
