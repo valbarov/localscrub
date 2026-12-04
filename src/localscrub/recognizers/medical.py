@@ -27,6 +27,7 @@ class MrnRecognizer(RegexRecognizer):
 
     name: ClassVar[str] = "mrn"
     entity_type: ClassVar[EntityType] = EntityType.MRN
+    value_lead: ClassVar[str | None] = "A-Za-z-"
     patterns: ClassVar[tuple[Pattern, ...]] = (
         Pattern(
             re.compile(
@@ -58,6 +59,7 @@ class AccessionIdRecognizer(RegexRecognizer):
 
     name: ClassVar[str] = "accession_id"
     entity_type: ClassVar[EntityType] = EntityType.OTHER_UNIQUE_ID
+    value_lead: ClassVar[str | None] = "A-Za-z/-"
     patterns: ClassVar[tuple[Pattern, ...]] = (
         Pattern(
             re.compile(
@@ -83,6 +85,7 @@ class LicenseNumberRecognizer(RegexRecognizer):
 
     name: ClassVar[str] = "license_number"
     entity_type: ClassVar[EntityType] = EntityType.LICENSE_NUMBER
+    value_lead: ClassVar[str | None] = "A-Za-z-"
     patterns: ClassVar[tuple[Pattern, ...]] = (
         Pattern(
             re.compile(
@@ -105,6 +108,7 @@ class LicenseNumberRecognizer(RegexRecognizer):
 class HealthPlanIdRecognizer(RegexRecognizer):
     name: ClassVar[str] = "health_plan_id"
     entity_type: ClassVar[EntityType] = EntityType.HEALTH_PLAN_ID
+    value_lead: ClassVar[str | None] = "A-Za-z-"
     patterns: ClassVar[tuple[Pattern, ...]] = (
         Pattern(
             re.compile(

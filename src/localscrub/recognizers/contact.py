@@ -3,21 +3,50 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import ClassVar
 
 from localscrub.entities import EntityType
 from localscrub.recognizers.base import Pattern, RegexRecognizer
 
+_LOCAL_CHAR = r"[A-Za-z0-9._%+-]"
+_EMAIL = rf"{_LOCAL_CHAR}+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
+#: the address without the left boundary; used only right after a previous match
+_EMAIL_AT = re.compile(_EMAIL)
+
 
 class EmailRecognizer(RegexRecognizer):
+    """Email addresses; the whole local part is taken, with no length limit.
+
+    The pattern starts only where a run of local-part characters starts. A
+    search that could start anywhere would retry from every character of a
+    long run with no ``@`` (a base64 blob, a hex dump) and take quadratic
+    time. Starting at the run start finds the same addresses: if an address
+    starts inside a run, it also starts one character earlier.
+    """
+
     name: ClassVar[str] = "email"
     entity_type: ClassVar[EntityType] = EntityType.EMAIL
     patterns: ClassVar[tuple[Pattern, ...]] = (
-        Pattern(
-            re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"),
-            confidence=0.95,
-        ),
+        Pattern(re.compile(rf"(?<!{_LOCAL_CHAR}){_EMAIL}"), confidence=0.95),
     )
+
+    def _matches(self, pattern: Pattern, text: str) -> Iterator[re.Match[str]]:
+        """The matches ``finditer`` of the unbounded pattern would give, in linear time.
+
+        A scan resumes at the end of the previous match, so an address may
+        start there even after a local-part character (``a@b.org_c@d.org``
+        holds two). Only that position is tried without the left boundary.
+        """
+        pos, resumed = 0, False
+        while True:
+            match = _EMAIL_AT.match(text, pos) if resumed else None
+            if match is None:
+                match = pattern.regex.search(text, pos)
+            if match is None:
+                return
+            yield match
+            pos, resumed = match.end(), True
 
 
 #: An optional extension after a number: ``x221``, ``ext. 221``, ``, extension 221``.

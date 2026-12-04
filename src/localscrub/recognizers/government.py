@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import re
 from typing import ClassVar
 
@@ -59,11 +60,19 @@ class SsnRecognizer(RegexRecognizer):
 
     def analyze(self, text: str) -> list[Entity]:
         """Drop the unlabeled match of a value the labeled pattern already took."""
+        # kept never overlaps itself, so sorted by start only the neighbours of
+        # an entity's insertion point can overlap it
         kept: list[Entity] = []
+        starts: list[int] = []
         for entity in sorted(super().analyze(text), key=lambda e: -e.confidence):
-            if not any(entity.start < k.end and entity.end > k.start for k in kept):
-                kept.append(entity)
-        return sorted(kept, key=lambda e: e.start)
+            i = bisect.bisect_left(starts, entity.start)
+            if i < len(kept) and kept[i].start < entity.end:
+                continue
+            if i > 0 and kept[i - 1].end > entity.start:
+                continue
+            starts.insert(i, entity.start)
+            kept.insert(i, entity)
+        return kept
 
     def validate(self, match: re.Match[str]) -> float | None:
         if "label" in match.re.groupindex:

@@ -66,6 +66,7 @@ class AccountNumberRecognizer(RegexRecognizer):
 
     name: ClassVar[str] = "account_number"
     entity_type: ClassVar[EntityType] = EntityType.ACCOUNT_NUMBER
+    value_lead: ClassVar[str | None] = "A-Za-z-"
     patterns: ClassVar[tuple[Pattern, ...]] = (
         Pattern(
             re.compile(
