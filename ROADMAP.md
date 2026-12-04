@@ -34,6 +34,7 @@ Model backend is pluggable:
 ### M0 — skeleton ✅
 - [x] Package layout, `pyproject.toml`, CI (ruff + pytest), Apache-2.0 license
 - [x] Entity taxonomy: the 18 HIPAA Safe Harbor categories + generic PII set
+      (taxonomy only; detection per type in [docs/coverage.md](docs/coverage.md))
 
 ### M1 — stage 1: rules & NER ✅
 - [x] Stage-1 engine decision → in-house recognizers, no Presidio dependency

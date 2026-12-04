@@ -2,7 +2,8 @@
 
 NAME and GEO_SUBDIVISION are not regex-able beyond label-anchored names
 (``Patient: ...``); install the ``[ner]`` extra and
-add ``NerRecognizer`` (or use stage 2) — see ROADMAP.md.
+add ``NerRecognizer`` (or use stage 2) — see ROADMAP.md. Several types have
+no recognizer at all; docs/coverage.md lists what each tier detects.
 """
 
 from localscrub.recognizers.base import Pattern, Recognizer, RegexRecognizer

@@ -1,0 +1,57 @@
+# Entity coverage
+
+What each tier actually detects, per entity type. `EntityType`
+(`src/localscrub/entities.py`) names all 18 HIPAA Safe Harbor categories
+(45 CFR 164.514(b)(2)(i)(A)-(R)) plus four generic PII types, but a type in
+the enum is not a type that is detected. This page is the detection side.
+`tests/test_coverage_doc.py` checks the table against the code, so a
+recognizer added or removed without updating this page fails CI.
+
+Columns:
+
+- **stage 1** — the default recognizers (`default_recognizers()`), always on.
+  `none` means no stage-1 recognizer emits this type.
+- **NER** — the optional `[ner]` extra (`--ner`). The model's labels are
+  mapped to our types in `recognizers/ner.py`; every other label is dropped.
+- **stage 2** — the optional local LLM (`--llm`). `prompted`: the prompt in
+  `stage2.py` asks for this type by name. `schema only`: the reply schema
+  (`STAGE2_TYPES`) accepts the type, but the prompt does not ask for it
+  except as an "unusual identifier format". `no`: the schema rejects it.
+
+| type | Safe Harbor | stage 1 | NER | stage 2 | notes and limits |
+|---|---|---|---|---|---|
+| `NAME` | (A) | `LabeledNameRecognizer` | yes | prompted | Stage 1 sees only a name that fills a header field at the start of a line (`Patient:`, `Signed by:`, ...): two or three words in one letter case, at 0.60, so always escalated. Names in running prose need `--ner` or `--llm`. NER: patient, staff, facility and employer names (i2b2 `PATIENT`, `STAFF`, `HOSP`, `PATORG`; OpenMed `first_name`, `last_name`, `company_name`). |
+| `GEO_SUBDIVISION` | (B) | none | yes | prompted | Without `--ner` or `--llm`, street addresses, cities, counties and ZIP codes are left in the text. NER: i2b2 `LOC`; OpenMed `street_address`, `city`, `county`, `state`, `postcode`. No rule implements the three-digit ZIP exception. |
+| `DATE` | (C) | `DateRecognizer`, `AgeOver89Recognizer` | no | prompted | Dates: ISO `2024-03-15`; month name with day and year (`March 15, 2024`, `15 Mar 2024`); numeric day/month/year with `/` or `-` and a 2- or 4-digit year (escalated as ambiguous unless a context word such as `DOB` lifts it). Not detected in stage 1: day and month without a year (`March 15`), month and year (`March 2024`, `03/2024`), weekdays, seasons, holidays; bare years are excluded by design. Ages: over 89 only, in digits: `92 years old`, `92-year-old`, `92 yo`, `92 y/o`, `age: 92`, `aged 92`. Not detected: spelled-out ages, birth years that imply an age over 89. |
+| `PHONE` | (D) | `PhoneFaxRecognizer` | no | schema only | North American (NANP) formats only: `(555) 123-4567`, `555-123-4567`, `555.123.4567`, `+1 555 123 4567`; a bare 7-digit `123-4567` is escalated. International numbers (`+44 20 7946 0958`) are not detected. |
+| `FAX` | (E) | `PhoneFaxRecognizer` | no | schema only | The phone patterns, typed `FAX` when "fax" appears near the number. |
+| `EMAIL` | (F) | `EmailRecognizer` | no | schema only | `local@domain.tld`. |
+| `SSN` | (G) | `SsnRecognizer` | no | schema only | `123-45-6789` or `123 45 6789` that passes the SSA structure rules; any separator style after an `SSN` / `social security number` label. A bare 9-digit run is reported (escalated) only with `SSN` or `social security` nearby. |
+| `MRN` | (H) | `MrnRecognizer` | no | schema only | Labeled forms only (`MRN`, `medical record number`, `record #`, `patient identifier`). A bare number is not detected. |
+| `HEALTH_PLAN_ID` | (I) | `HealthPlanIdRecognizer` | no | schema only | Labeled forms only (`member`, `policy`, `plan`, `beneficiary`, `subscriber` + `ID` / `number` / `no.` / `#`). |
+| `ACCOUNT_NUMBER` | (J) | `AccountNumberRecognizer` | no | schema only | Labeled forms only (`account`, `acct`), value of 5+ characters with a digit. |
+| `LICENSE_NUMBER` | (K) | `LicenseNumberRecognizer` | no | schema only | Labeled forms only: `license number` / `no.` / `#` (including a driver's license), `NPI`, `DEA number`, `professional ID`, `clinician` / `physician` / `provider` / `nurse` / `RN` `ID`. Not in the evaluation corpora. |
+| `VEHICLE_ID` | (L) | none | no | schema only | VINs and license plates are not detected (`license plate 7ABC123` is not a license-number label). Not in the evaluation corpora. |
+| `DEVICE_ID` | (M) | none | no | schema only | Device identifiers and serial numbers are not detected. Not in the evaluation corpora. |
+| `URL` | (N) | `UrlRecognizer` | no | schema only | `http://` / `https://` URLs; `www.` hosts are escalated. Bare domains (`example.com`) are not detected. |
+| `IP_ADDRESS` | (O) | `IpAddressRecognizer` | no | schema only | IPv4 and IPv6, validated with `ipaddress`; a dotted quad after `v` / `version` is escalated. |
+| `BIOMETRIC_ID` | (P) | none | no | schema only | Not detected. Not in the evaluation corpora. |
+| `FULL_FACE_PHOTO` | (Q) | none | no | no | Cannot occur in text input. |
+| `OTHER_UNIQUE_ID` | (R) | `AccessionIdRecognizer` | no | prompted | Stage 1: labeled accession and specimen numbers only. Stage 2 is asked for identifying details such as occupations and life events. Not in the evaluation corpora. |
+| `CREDIT_CARD` | — | `CreditCardRecognizer` | no | schema only | 13-19 digits, optionally space- or dash-separated; the Luhn check must pass. |
+| `PASSPORT` | — | none | no | schema only | Not detected. Not in the evaluation corpora. |
+| `NATIONAL_ID` | — | none | no | schema only | Not detected. Not in the evaluation corpora. |
+| `SECRET` | — | none | no | schema only | API keys, tokens and passwords are not detected. Not in the evaluation corpora. |
+
+"Not in the evaluation corpora" means no corpus in [results.md](results.md)
+plants this type, so there is no accuracy number for it in any tier. For
+the `schema only` types, stage 2 may return them, but nothing measures how
+often it does.
+
+In short: with the default install, stage 1 detects 14 types, several of
+them only in labeled forms; `--ner` adds names in prose and geographic
+subdivisions; `--llm` can add any type except
+`FULL_FACE_PHOTO`. Vehicle, device and biometric identifiers (Safe Harbor
+L, M, P), passports, national IDs and secrets have no rule or NER coverage
+at all. None of this is a claim of Safe Harbor compliance; see the
+[threat model](threat-model.md).
