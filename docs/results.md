@@ -203,6 +203,8 @@ Reading it:
   overrule a rule.
 - **URL strict = 0.00** in all configs: `UrlRecognizer` swallows
   sentence-final punctuation. Known bug, tracked for a recognizer fix.
+  (Fixed in code since 2026-12-04: a URL no longer ends in `.,;:!?`. The
+  numbers on this page predate the fix; the URL rows need a rerun.)
 - Per-type regression floors are enforced in CI by
   `tests/test_evaluation.py`; a recognizer change that drops a structured
   type below 0.95 relaxed P/R fails the build.

@@ -19,6 +19,12 @@ from localscrub.recognizers.base import Pattern, RegexRecognizer
 
 
 class MrnRecognizer(RegexRecognizer):
+    """Labeled MRNs at 0.90; a short value (3-4 characters, ``MRN 1234``) at 0.70.
+
+    A short value is still the author's MRN, but ``record # 12``-style labels
+    also number other things, so it is escalated rather than accepted.
+    """
+
     name: ClassVar[str] = "mrn"
     entity_type: ClassVar[EntityType] = EntityType.MRN
     patterns: ClassVar[tuple[Pattern, ...]] = (
@@ -30,7 +36,7 @@ class MrnRecognizer(RegexRecognizer):
                 r"\d{3} \d{3} \d{3,4}(?!\d)"  # grouped digits: 066 889 980
                 r"|\d{2,}/\d{2,}(?![/\d])"  # slashed: 095919/71 (but not a date)
                 # A slash after the value continues it (A1234/56): no tail is left.
-                r"|(?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,}(?:/[A-Za-z0-9-]+)*"
+                r"|(?=[A-Za-z-]*\d)[A-Za-z0-9-]{3,}(?:/[A-Za-z0-9-]+)*"
                 r")",
                 re.IGNORECASE,
             ),
@@ -38,6 +44,9 @@ class MrnRecognizer(RegexRecognizer):
             group="id",
         ),
     )
+
+    def validate(self, match: re.Match[str]) -> float | None:
+        return 0.0 if len(match.group("id")) >= 5 else -0.20
 
 
 class AccessionIdRecognizer(RegexRecognizer):

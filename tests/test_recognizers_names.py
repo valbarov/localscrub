@@ -34,7 +34,7 @@ def test_labeled_name_fields(line, expected):
         "Patient: reports chest pain since Monday",  # more than a name
         "Clinician: Emergency Medicine",  # a service, not a person
         "Referring clinician: attending endocrinologist",
-        "Patient: Female",  # one word
+        "Patient: Female",  # one word, and not a name
         "Patient: John smith",  # inconsistent letter case
         "The patient: Ann Cole",  # label must start the line
         "Patient Ann Cole was seen",  # no field separator

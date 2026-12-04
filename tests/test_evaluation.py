@@ -50,9 +50,9 @@ def test_wrong_type_is_fp_plus_fn_but_still_redacted():
 
 
 def test_boundary_slip_is_relaxed_hit_strict_miss():
-    # The URL recognizer swallows the trailing period; gold does not include it.
+    # The URL recognizer takes the scheme; this gold span leaves it out.
     text = "See https://www.example.com/x. Thanks."
-    report = evaluate([note(text, [GoldSpan(EntityType.URL, 4, 29, "https://www.example.com/x")])])
+    report = evaluate([note(text, [GoldSpan(EntityType.URL, 12, 29, "www.example.com/x")])])
     assert report.relaxed[EntityType.URL].tp == 1
     assert report.strict[EntityType.URL].tp == 0
     assert report.strict[EntityType.URL].fp == 1

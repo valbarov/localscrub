@@ -12,7 +12,8 @@ from localscrub.recognizers.base import Pattern, RegexRecognizer
 class SsnRecognizer(RegexRecognizer):
     """SSNs with SSA structural rules (no 000/666/9xx area, 00 group, 0000 serial).
 
-    A separated ``123-45-6789`` is strong on its own (0.85). A bare 9-digit run
+    A separated ``123-45-6789`` is strong on its own (0.85); the rarer dotted
+    ``123.45.6789`` is escalated (0.70) unless a context word lifts it. A bare 9-digit run
     is noise-floor (0.30) — reportable only when a context word like ``SSN``
     nearby boosts it into the escalation band, where stage 2 (or a human)
     adjudicates.
@@ -30,7 +31,7 @@ class SsnRecognizer(RegexRecognizer):
         Pattern(
             re.compile(
                 r"\b(?P<label>SSN|SS#|social security (?:number|no\.?|#))\s*(?:is\s*)?[:#]?\s*"
-                r"(?P<ssn>\d{3}[- ]?\d{2}[- ]?\d{4})(?![\d-])",
+                r"(?P<ssn>\d{3}[-. ]?\d{2}[-. ]?\d{4})(?!\d|[-.]\d)",
                 re.IGNORECASE,
             ),
             confidence=0.95,
@@ -41,6 +42,13 @@ class SsnRecognizer(RegexRecognizer):
                 r"(?<![\d-])(?P<area>\d{3})[- ](?P<grp>\d{2})[- ](?P<serial>\d{4})(?![\d-])"
             ),
             confidence=0.85,
+        ),
+        # 123.45.6789: a rarer style, so escalated unless "SSN" is nearby
+        Pattern(
+            re.compile(
+                r"(?<![\d.-])(?P<area>\d{3})\.(?P<grp>\d{2})\.(?P<serial>\d{4})(?!\d|[-.]\d)"
+            ),
+            confidence=0.70,
         ),
         Pattern(
             re.compile(r"(?<![\d-])(?P<area>\d{3})(?P<grp>\d{2})(?P<serial>\d{4})(?![\d-])"),
