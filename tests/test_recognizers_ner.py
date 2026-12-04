@@ -1,14 +1,24 @@
+import contextlib
+import os
 import re
+import socket
 
 import pytest
 
 from localscrub.analyzer import scrub
 from localscrub.entities import EntityType, Stage
 from localscrub.recognizers import NerBackend, NerRecognizer, default_recognizers
+from localscrub.recognizers import ner as ner_module
 from localscrub.recognizers.ner import (
+    DEFAULT_NER_MODEL,
+    DEFAULT_NER_REVISION,
     I2B2_LABEL_MAP,
     OPENMED_LABEL_MAP,
+    OPENMED_NER_MODEL,
+    OPENMED_NER_REVISION,
+    ModelNotCachedError,
     _byte_spans,
+    _is_complete,
     _window_budget,
     _windows,
     label_map_for,
@@ -219,8 +229,20 @@ def test_explicit_pipeline_skips_loading_for_any_backend():
 def test_onnx_cache_dir_honours_env_override(monkeypatch, tmp_path):
     monkeypatch.setenv("LOCALSCRUB_CACHE", str(tmp_path))
     assert onnx_cache_dir("obi/deid_roberta_i2b2") == (
-        tmp_path / "onnx" / "obi--deid_roberta_i2b2-int8"
+        tmp_path / "onnx" / f"obi--deid_roberta_i2b2--{DEFAULT_NER_REVISION}-int8"
     )
+
+
+def test_onnx_cache_dir_depends_on_the_revision(monkeypatch, tmp_path):
+    monkeypatch.setenv("LOCALSCRUB_CACHE", str(tmp_path))
+    old = onnx_cache_dir(DEFAULT_NER_MODEL, "a" * 40)
+    new = onnx_cache_dir(DEFAULT_NER_MODEL, "b" * 40)
+    assert old != new
+    assert "a" * 40 in old.name and "b" * 40 in new.name
+    pinned = onnx_cache_dir(DEFAULT_NER_MODEL, DEFAULT_NER_REVISION)
+    assert onnx_cache_dir(DEFAULT_NER_MODEL) == pinned
+    assert onnx_cache_dir("acme/ner").name == "acme--ner--main-int8"
+    assert onnx_cache_dir("acme/ner", "refs/pr/1").name == "acme--ner--refs--pr--1-int8"
 
 
 def test_label_map_detected_from_model_labels():
@@ -557,3 +579,223 @@ def test_no_tokenizer_falls_back_to_counting_bytes():
     assert len(_byte_spans("é")) == 2  # never fewer "tokens" than a byte-level BPE
     with pytest.raises(ValueError):
         NerRecognizer(pipeline=FakePipeline([]), max_tokens=0)
+
+
+# --- model loading: pinned revisions, cache first, no network unless missing ---
+
+
+class FakeHub:
+    """Stands in for the Hugging Face cache, the download, and the model builders.
+
+    ``cached`` maps (model, revision) to a snapshot folder; a download puts
+    the model there. Nothing here imports transformers or huggingface_hub.
+    """
+
+    def __init__(self, monkeypatch, root):
+        self.root = root
+        self.cached = {}
+        self.lookups = []
+        self.downloads = []
+        self.built = []
+        self.exports = []
+        self.telemetry_off = 0
+        monkeypatch.setattr(ner_module, "_require", lambda extra, *modules: None)
+        monkeypatch.setattr(ner_module, "_cached_snapshot", self.cached_snapshot)
+        monkeypatch.setattr(ner_module, "_download_snapshot", self.download)
+        monkeypatch.setattr(ner_module, "_hub_telemetry_off", self.no_telemetry)
+        monkeypatch.setattr(ner_module, "_torch_pipeline", self.build)
+        monkeypatch.setattr(ner_module, "_onnx_pipeline", self.build)
+        monkeypatch.setattr(ner_module, "_export_onnx_int8", self.export)
+        monkeypatch.setenv("LOCALSCRUB_CACHE", str(root / "localscrub"))
+        for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HF_ENDPOINT"):
+            monkeypatch.delenv(name, raising=False)
+
+    def snapshot(self, model, commit):
+        folder = self.root / "hub" / model.replace("/", "--") / "snapshots" / commit
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    def put(self, model, revision, commit=None):
+        self.cached[(model, revision)] = self.snapshot(model, commit or revision or "c" * 40)
+
+    def cached_snapshot(self, model, revision):
+        self.lookups.append((model, revision))
+        return self.cached.get((model, revision))
+
+    @contextlib.contextmanager
+    def no_telemetry(self):
+        self.telemetry_off += 1
+        yield
+
+    def download(self, model, revision):
+        assert self.telemetry_off == 1, "downloads run with Hub telemetry off"
+        self.downloads.append((model, revision))
+        self.put(model, revision, commit="d" * 40)
+        return self.cached[(model, revision)]
+
+    def build(self, folder):
+        self.built.append(folder)
+        return FakePipeline([])
+
+    def export(self, source, out):
+        self.exports.append((source, out))
+        out.mkdir(parents=True)
+
+
+@pytest.fixture
+def hub(monkeypatch, tmp_path):
+    return FakeHub(monkeypatch, tmp_path)
+
+
+def test_default_model_loads_its_pinned_revision_from_the_cache(hub):
+    hub.put(DEFAULT_NER_MODEL, DEFAULT_NER_REVISION)
+    notices = []
+    NerRecognizer(notify=notices.append)
+    assert hub.lookups == [(DEFAULT_NER_MODEL, DEFAULT_NER_REVISION)]
+    assert hub.built == [hub.cached[(DEFAULT_NER_MODEL, DEFAULT_NER_REVISION)]]
+    assert hub.downloads == [] and notices == []  # cached: no online call, no notice
+
+
+def test_pins_are_full_commit_hashes():
+    for revision in (DEFAULT_NER_REVISION, OPENMED_NER_REVISION):
+        assert re.fullmatch(r"[0-9a-f]{40}", revision)
+
+
+def test_documented_openmed_model_is_pinned_too(hub):
+    hub.put(OPENMED_NER_MODEL, OPENMED_NER_REVISION)
+    NerRecognizer(OPENMED_NER_MODEL)
+    assert hub.lookups == [(OPENMED_NER_MODEL, OPENMED_NER_REVISION)]
+
+
+def test_custom_model_without_revision_follows_main(hub):
+    hub.put("acme/ner", None)
+    NerRecognizer("acme/ner")
+    assert hub.lookups == [("acme/ner", None)]
+
+
+def test_custom_model_with_revision_and_revision_overriding_the_pin(hub):
+    hub.put("acme/ner", "e" * 40)
+    hub.put(DEFAULT_NER_MODEL, "f" * 40)
+    NerRecognizer("acme/ner", revision="e" * 40)
+    NerRecognizer(revision="f" * 40)
+    assert hub.lookups == [("acme/ner", "e" * 40), (DEFAULT_NER_MODEL, "f" * 40)]
+    assert hub.downloads == []
+
+
+def test_missing_model_offline_is_a_clear_error(hub):
+    with pytest.raises(ModelNotCachedError) as caught:
+        NerRecognizer(offline=True, notify=pytest.fail)
+    message = str(caught.value)
+    assert DEFAULT_NER_MODEL in message and DEFAULT_NER_REVISION[:12] in message
+    assert "offline" in message.lower()
+    assert str(hub.root) not in message and "\\" not in message  # no paths
+    assert caught.value.__cause__ is None and caught.value.__context__ is None
+    assert hub.downloads == []
+
+
+def test_hf_hub_offline_env_also_stops_the_download(hub, monkeypatch):
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    with pytest.raises(ModelNotCachedError):
+        NerRecognizer("acme/ner", notify=pytest.fail)
+    assert hub.downloads == []
+
+
+def test_missing_model_online_downloads_once_with_one_notice(hub):
+    notices = []
+    NerRecognizer("acme/ner", revision="e" * 40, notify=notices.append)
+    assert hub.downloads == [("acme/ner", "e" * 40)]
+    assert hub.telemetry_off == 1
+    [notice] = notices
+    assert "acme/ner" in notice and "eeeeeeeeeeee" in notice
+    assert "https://huggingface.co" in notice
+    assert hub.built == [hub.cached[("acme/ner", "e" * 40)]]
+
+
+def test_unpinned_download_notice_says_main(hub, monkeypatch):
+    monkeypatch.setenv("HF_ENDPOINT", "https://hf-mirror.example.org/")
+    notices = []
+    NerRecognizer("acme/ner", notify=notices.append)
+    [notice] = notices
+    assert "main branch" in notice and "https://hf-mirror.example.org" in notice
+
+
+def test_local_folder_skips_the_cache_and_takes_no_revision(hub, tmp_path):
+    NerRecognizer(str(tmp_path))
+    assert hub.lookups == [] and hub.built == [tmp_path]
+    with pytest.raises(ValueError, match="local folder"):
+        NerRecognizer(str(tmp_path), revision="a" * 40)
+
+
+def test_onnx_export_comes_from_the_pinned_snapshot_and_names_its_commit(hub):
+    hub.put(DEFAULT_NER_MODEL, DEFAULT_NER_REVISION)
+    notices = []
+    NerRecognizer(backend="onnx", notify=notices.append)
+    [(source, out)] = hub.exports
+    assert source == hub.cached[(DEFAULT_NER_MODEL, DEFAULT_NER_REVISION)]
+    assert out == onnx_cache_dir(DEFAULT_NER_MODEL, DEFAULT_NER_REVISION)
+    assert hub.built == [out]
+    [notice] = notices
+    assert "int8 ONNX" in notice and "no network" in notice
+    # second run: the export is reused, nothing is exported or downloaded again
+    NerRecognizer(backend="onnx", notify=pytest.fail)
+    assert len(hub.exports) == 1 and hub.downloads == []
+
+
+def test_onnx_export_of_an_unpinned_model_is_named_after_the_cached_commit(hub):
+    hub.put("acme/ner", None, commit="9" * 40)
+    NerRecognizer("acme/ner", backend="onnx", notify=lambda message: None)
+    [(_, out)] = hub.exports
+    assert out == onnx_cache_dir("acme/ner", "9" * 40)
+
+
+def test_changed_pin_does_not_reuse_an_old_export(hub):
+    hub.put(DEFAULT_NER_MODEL, DEFAULT_NER_REVISION)
+    hub.put(DEFAULT_NER_MODEL, "b" * 40)
+    NerRecognizer(backend="onnx", notify=lambda message: None)
+    NerRecognizer(backend="onnx", revision="b" * 40, notify=lambda message: None)
+    assert [out for _, out in hub.exports] == [
+        onnx_cache_dir(DEFAULT_NER_MODEL, DEFAULT_NER_REVISION),
+        onnx_cache_dir(DEFAULT_NER_MODEL, "b" * 40),
+    ]
+
+
+def test_onnx_missing_model_offline_is_a_clear_error(hub):
+    with pytest.raises(ModelNotCachedError):
+        NerRecognizer(backend="onnx", offline=True, notify=pytest.fail)
+    assert hub.exports == [] and hub.downloads == []
+
+
+def test_snapshot_completeness(tmp_path):
+    assert not _is_complete(tmp_path)
+    (tmp_path / "config.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "tokenizer.json").write_text("{}", encoding="utf-8")
+    assert not _is_complete(tmp_path)  # no weights: download again
+    (tmp_path / "model.safetensors").write_bytes(b"")
+    assert _is_complete(tmp_path)
+
+
+REAL_MODEL_TESTS = os.environ.get("LOCALSCRUB_REAL_MODEL_TESTS") == "1"
+
+
+@pytest.mark.real_model
+@pytest.mark.skipif(
+    not REAL_MODEL_TESTS,
+    reason="opt-in: set LOCALSCRUB_REAL_MODEL_TESTS=1 with the default model in the HF cache",
+)
+def test_cached_default_model_loads_with_zero_connection_attempts(monkeypatch):
+    pytest.importorskip("transformers")
+    if ner_module._cached_snapshot(DEFAULT_NER_MODEL, DEFAULT_NER_REVISION) is None:
+        pytest.skip(f"{DEFAULT_NER_MODEL}@{DEFAULT_NER_REVISION} is not in the local HF cache")
+    attempts = []
+
+    def blocked(*args, **kwargs):
+        attempts.append(args[:3])
+        raise OSError("network blocked by the test")
+
+    monkeypatch.setattr(socket.socket, "connect", blocked)
+    monkeypatch.setattr(socket.socket, "connect_ex", blocked)
+    monkeypatch.setattr(socket, "getaddrinfo", blocked)
+    notices = []
+    rec = NerRecognizer(notify=notices.append)
+    assert attempts == [] and notices == []
+    assert EntityType.NAME in {e.type for e in rec.analyze(NOTE)}

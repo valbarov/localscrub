@@ -42,6 +42,12 @@ localscrub eval data/corpora/dev.jsonl                        # per-entity preci
 localscrub --version                                          # or: python -m localscrub --version
 ```
 
+The first `--ner` run downloads the NER model (pinned to a Hub commit) from
+Hugging Face, once; after that, loading it makes no network request. `--offline`
+turns a missing model into an error instead of a download. Pin any other
+`--ner-model` with `--ner-revision <commit>`. What else can touch the
+network, and when: [threat model](docs/threat-model.md#data-flows).
+
 Exit codes: 0 success, 1 runtime failure (IO, model or Ollama; in batch mode,
 any failed file), 2 usage error, 3 `--fail-on-detect` found something.
 Batch-mode rules (no overwrite of inputs, failed files, what the summary

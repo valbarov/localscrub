@@ -42,6 +42,14 @@ classifier trained on the i2b2 de-identification task — for names and places,
 on CPU. On our benchmark of authentic medical-transcription prose this tier
 fully redacts **99.9%** of planted identifiers ([benchmark.md](benchmark.md)).
 
+The first `--ner` run downloads the model (~1.4 GB) from Hugging Face into
+the usual Hugging Face cache, and says so on stderr. The weights are pinned
+to one Hub commit (`78f2152eb93d…`), so a new upload to the repo cannot
+change what is redacted. Once the model is in the cache, loading it makes no
+network request at all: no update check, no metadata call. Add `--offline`
+(or set `HF_HUB_OFFLINE=1`) to make a missing model an error instead of a
+download, e.g. on an air-gapped host where you copied the cache in.
+
 ### Faster on CPU: the ONNX int8 backend
 
 ```bash
@@ -50,10 +58,12 @@ localscrub scrub note.txt --ner --ner-backend onnx
 ```
 
 Same model, same scores, ~3× faster and half the RAM: the first run exports
-the model to int8 ONNX (a few minutes, once) into `~/.cache/localscrub/onnx`
-(override with `LOCALSCRUB_CACHE`); later runs load it from there. From
-Python: `NerRecognizer(backend="onnx")`, or pass the export directory as
-`model=`. The `torch` backend stays the default.
+the model to int8 ONNX (a few minutes, once, from the cached weights, with no
+network access) into `~/.cache/localscrub/onnx` (override with
+`LOCALSCRUB_CACHE`), in a folder named after the model and the commit it was
+built from; later runs load it from there. A different revision gets its own
+export, never an old one. From Python: `NerRecognizer(backend="onnx")`, or
+pass the export directory as `model=`. The `torch` backend stays the default.
 
 ### Smaller and sharper: the OpenMed 44M model
 
@@ -72,6 +82,12 @@ a third of the default's cost with no export step. Do not combine it with
 recall ([benchmark.md](benchmark.md)). Python: `NerRecognizer(model=...)`,
 or `label_map=` for a label set localscrub does not know.
 
+This model is pinned to a Hub commit too. Any other Hub model is not: without
+`--ner-revision` it is whatever the repo's `main` branch holds when you first
+download it (later runs reuse that cached copy). Pin it with
+`--ner-revision <full commit hash>` (`NerRecognizer(model=..., revision=...)`);
+the revision also overrides the built-in pins.
+
 ## Tier 2 — + local LLM (GPU, seconds/note)
 
 Requires [Ollama](https://ollama.com) running locally with a model pulled
@@ -86,6 +102,11 @@ rules and NER can miss ("the patient's sister works at the bakery on Elm
 Street"), and adjudicates every span stage 1 escalated. Detections merge
 additively — a model can never overrule or un-redact a rule hit
 ([ADR 0002](decisions/0002-stage2-llm-interface.md)).
+
+Every stage-2 prompt contains the note text. `--ollama-host` can point at
+another machine (a GPU box on your LAN), but then the note text travels over
+the network to it, in clear text over `http://`. localscrub prints a warning
+whenever the host is not `localhost` or a loopback address.
 
 ## Outputs that aren't just redacted text
 
@@ -149,8 +170,8 @@ Text on stdin uses your console's encoding unless you pass `--encoding`.
 | Code | Meaning |
 | --- | --- |
 | 0 | Success. |
-| 1 | Runtime failure: an input or output cannot be read or written, the NER model cannot load, the Ollama backend fails; in batch mode, any file failed. |
-| 2 | Usage error: a bad option value (`--threshold` below 0.4, an unknown `--encoding`, an `--ollama-host` that is not an http(s) URL) or a bad combination. |
+| 1 | Runtime failure: an input or output cannot be read or written, the NER model cannot load (or is not cached under `--offline`), the Ollama backend fails; in batch mode, any file failed. |
+| 2 | Usage error: a bad option value (`--threshold` below 0.4, an unknown `--encoding`, an `--ollama-host` that is not an http(s) URL) or a bad combination (`--ner-revision` with a local `--ner-model` folder). |
 | 3 | `--fail-on-detect` found something. A failure (1) wins over 3. |
 
 Errors are one line on stderr. They name the option or path and the reason,

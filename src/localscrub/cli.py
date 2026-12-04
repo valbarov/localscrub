@@ -41,9 +41,15 @@ from localscrub.corpus.diversify import diversify_corpus
 from localscrub.corpus.mtsamples import build_benchmark, fetch
 from localscrub.corpus.sft import build_sft_examples
 from localscrub.evaluation import evaluate
-from localscrub.llm import DEFAULT_HOST, DEFAULT_MODEL, OllamaClient, OllamaError
+from localscrub.llm import (
+    DEFAULT_HOST,
+    DEFAULT_MODEL,
+    OllamaClient,
+    OllamaError,
+    is_loopback_host,
+)
 from localscrub.recognizers import NerBackend, NerRecognizer, Recognizer, default_recognizers
-from localscrub.recognizers.ner import DEFAULT_NER_MODEL, onnx_cache_dir
+from localscrub.recognizers.ner import DEFAULT_NER_MODEL, OPENMED_NER_MODEL, ModelNotCachedError
 from localscrub.report import build_report, write_audit
 from localscrub.stage2 import LlmExtractor
 
@@ -103,7 +109,11 @@ def _config(threshold: float) -> ScrubConfig:
 
 
 def _check_host(host: str) -> None:
-    """Exit 2 unless ``--ollama-host`` is an http(s) URL urllib can open."""
+    """Exit 2 unless ``--ollama-host`` is an http(s) URL urllib can open.
+
+    A valid host that is not this machine is allowed (a LAN GPU box), with
+    one warning: the prompts carry the note text.
+    """
     parts = urllib.parse.urlsplit(host)
     try:
         parts.port  # noqa: B018 - raises ValueError on a bad port
@@ -111,6 +121,14 @@ def _check_host(host: str) -> None:
         _fail(f"--ollama-host {host}: invalid port", EXIT_USAGE)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         _fail(f"--ollama-host {host}: expected an http:// or https:// URL", EXIT_USAGE)
+    if not is_loopback_host(host):
+        clear = ", unencrypted (http)" if parts.scheme == "http" else ""
+        typer.secho(
+            f"warning: --ollama-host {host} is not this machine: the note text in every "
+            f"prompt is sent to {parts.hostname} over the network{clear}",
+            err=True,
+            fg=typer.colors.YELLOW,
+        )
 
 
 def _codec(encoding: str | None) -> str:
@@ -158,23 +176,31 @@ def _check_output(option: str, path: Path) -> None:
         _fail(f"cannot write {option} {path}: folder {parent} does not exist")
 
 
-def _recognizers_with_ner(backend: NerBackend, model: str) -> tuple[Recognizer, ...]:
-    """Default set plus the pretrained NER model; exit 1 if it cannot load."""
-    if (
-        backend is NerBackend.ONNX
-        and not Path(model).is_dir()
-        and not onnx_cache_dir(model).is_dir()
-    ):
-        typer.secho(
-            f"first --ner-backend onnx run: exporting {model} to int8 ONNX "
-            f"in {onnx_cache_dir(model)} (one-time, a few minutes)",
-            err=True,
+def _notice(message: str) -> None:
+    typer.secho(message, err=True)
+
+
+def _recognizers_with_ner(
+    backend: NerBackend, model: str, revision: str | None = None, offline: bool = False
+) -> tuple[Recognizer, ...]:
+    """Default set plus the pretrained NER model; exit 1 if it cannot load.
+
+    The loader prints one notice line before a download or an ONNX export.
+    """
+    if revision is not None and Path(model).is_dir():
+        _fail(
+            f"--ner-revision is for a Hugging Face model id; --ner-model {model} is a local folder",
+            EXIT_USAGE,
         )
     try:
-        ner = NerRecognizer(model, backend=backend)
+        ner = NerRecognizer(
+            model, backend=backend, revision=revision, offline=offline, notify=_notice
+        )
     except ImportError as exc:
         typer.secho(str(exc), err=True, fg=typer.colors.RED)
         raise typer.Exit(1) from exc
+    except ModelNotCachedError as exc:  # names model and revision only
+        _fail(f"--ner-model {model}: {exc}")
     except ValueError as exc:  # unknown label set
         typer.secho(f"--ner-model {model}: {exc}", err=True, fg=typer.colors.RED)
         raise typer.Exit(1) from exc
@@ -192,7 +218,18 @@ _NER_BACKEND_HELP = (
 _NER_MODEL_HELP = (
     "Token-classification model for --ner: a Hugging Face id or a local directory. "
     "Known label sets: i2b2 (the default) and Nemotron-PII "
-    "(e.g. OpenMed/OpenMed-PII-SuperClinical-Small-44M-v1)."
+    f"(e.g. {OPENMED_NER_MODEL}). The default and {OPENMED_NER_MODEL} are pinned to a "
+    "Hub commit; any other Hub id without --ner-revision follows the repo's main branch "
+    "as it is at first download (later runs reuse that cached copy)."
+)
+_NER_REVISION_HELP = (
+    "Hub revision of --ner-model: a full commit hash pins it (a branch or tag does not). "
+    "Overrides the built-in pin; not for a local directory."
+)
+_OFFLINE_HELP = (
+    "Never download a model: an --ner model missing from the local Hugging Face cache "
+    "is an error instead (same as HF_HUB_OFFLINE=1). Cached models load without "
+    "network access either way."
 )
 
 
@@ -306,6 +343,11 @@ def scrub(
     ner_model: Annotated[str, typer.Option("--ner-model", help=_NER_MODEL_HELP)] = (
         DEFAULT_NER_MODEL
     ),
+    ner_revision: Annotated[
+        str | None,
+        typer.Option("--ner-revision", help=_NER_REVISION_HELP, show_default=False),
+    ] = None,
+    offline: Annotated[bool, typer.Option("--offline", help=_OFFLINE_HELP)] = False,
     encoding: Annotated[
         str | None,
         typer.Option(
@@ -374,7 +416,15 @@ def scrub(
             single_file_options={"--out": out, "--report": report, "--audit": audit},
             json_out=json_out,
             build=lambda: _build_pipeline(
-                llm, model, ollama_host, ner, ner_backend, ner_model, batch=True
+                llm,
+                model,
+                ollama_host,
+                ner,
+                ner_backend,
+                ner_model,
+                batch=True,
+                ner_revision=ner_revision,
+                offline=offline,
             ),
         )
         return
@@ -389,7 +439,15 @@ def scrub(
     if out is not None and not report_only:
         _check_output("--out", out)
     stage2, recognizers = _build_pipeline(
-        llm, model, ollama_host, ner, ner_backend, ner_model, batch=False
+        llm,
+        model,
+        ollama_host,
+        ner,
+        ner_backend,
+        ner_model,
+        batch=False,
+        ner_revision=ner_revision,
+        offline=offline,
     )
     try:
         result = scrub_text(text, config, stage2=stage2, recognizers=recognizers)
@@ -432,11 +490,15 @@ def _build_pipeline(
     ner_model: str,
     *,
     batch: bool,
+    ner_revision: str | None = None,
+    offline: bool = False,
 ) -> tuple[LlmExtractor | None, tuple[Recognizer, ...] | None]:
     """Stage 2 and the recognizer set, built once per run."""
     stage2 = LlmExtractor(OllamaClient(model=model, host=ollama_host)) if llm else None
     if ner:
-        recognizers: tuple[Recognizer, ...] | None = _recognizers_with_ner(ner_backend, ner_model)
+        recognizers: tuple[Recognizer, ...] | None = _recognizers_with_ner(
+            ner_backend, ner_model, ner_revision, offline
+        )
     else:
         # one shared set for the batch; a single file keeps the analyzer default
         recognizers = default_recognizers() if batch else None
@@ -901,6 +963,11 @@ def eval_corpus(
     ner_model: Annotated[str, typer.Option("--ner-model", help=_NER_MODEL_HELP)] = (
         DEFAULT_NER_MODEL
     ),
+    ner_revision: Annotated[
+        str | None,
+        typer.Option("--ner-revision", help=_NER_REVISION_HELP, show_default=False),
+    ] = None,
+    offline: Annotated[bool, typer.Option("--offline", help=_OFFLINE_HELP)] = False,
 ) -> None:
     """Score the analyzer against a gold corpus: per-entity precision/recall.
 
@@ -920,7 +987,9 @@ def eval_corpus(
         raise typer.Exit(1)
 
     stage2 = LlmExtractor(OllamaClient(model=model, host=ollama_host)) if llm else None
-    recognizers = _recognizers_with_ner(ner_backend, ner_model) if ner else None
+    recognizers = (
+        _recognizers_with_ner(ner_backend, ner_model, ner_revision, offline) if ner else None
+    )
     try:
         report = evaluate(
             notes,

@@ -77,7 +77,10 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["perf: loose wall-clock bounds on adversarial input (deselect with -m 'not perf')"]
+markers = [
+    "perf: loose wall-clock bounds on adversarial input (deselect with -m 'not perf')",
+    "real_model: loads a real cached model; skipped unless LOCALSCRUB_REAL_MODEL_TESTS=1",
+]
 
 [tool.uv.sources]
 en-core-web-lg = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl" }
