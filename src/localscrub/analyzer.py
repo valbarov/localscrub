@@ -7,6 +7,7 @@ records on the ``ScrubResult``.
 
 from __future__ import annotations
 
+import bisect
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -82,20 +83,27 @@ class Analyzer:
         # complete match); position for determinism.
         candidates.sort(key=lambda e: (-e.confidence, e.start - e.end, e.start))
 
-        # Each accepted entry is (entity, the candidates merged into it). The
-        # list stays in rank order: a merged entry takes its best member's slot.
-        accepted: list[tuple[Entity, list[Entity]]] = []
+        # Each accepted entry is (entity, the candidates merged into it, rank):
+        # rank is the position of its best member in ``candidates``, so a
+        # merged entry keeps its best member's place in the rank order.
+        # Accepted spans never overlap, so ``spans`` is kept sorted by start
+        # (``starts`` mirrors it) and the spans a candidate overlaps are one
+        # run found by bisection; a scan of every span per candidate would
+        # take time quadratic in the number of candidates.
+        spans: list[tuple[Entity, list[Entity], int]] = []
+        starts: list[int] = []
         escalations: list[Escalation] = []
-        for candidate in candidates:
-            hits = [
-                i
-                for i, (a, _) in enumerate(accepted)
-                if a.start < candidate.end and candidate.start < a.end
-            ]
-            if not hits:
-                accepted.append((candidate, [candidate]))
+        for rank, candidate in enumerate(candidates):
+            lo = bisect.bisect_right(starts, candidate.start)
+            if lo and spans[lo - 1][0].end > candidate.start:
+                lo -= 1
+            hi = bisect.bisect_left(starts, candidate.end, lo)
+            if lo == hi:
+                spans.insert(lo, (candidate, [candidate], rank))
+                starts.insert(lo, candidate.start)
                 continue
-            winner = accepted[hits[0]][0]
+            hits = sorted(spans[lo:hi], key=lambda s: s[2])  # best-ranked first
+            winner = hits[0][0]
             if (
                 candidate.type != winner.type
                 and winner.confidence - candidate.confidence <= config.ambiguity_margin
@@ -114,7 +122,7 @@ class Analyzer:
             # candidate that would be redacted on its own may extend a span.
             if candidate.confidence < config.accept_threshold and not config.redact_escalated:
                 continue
-            group = [accepted[i][0] for i in hits]
+            group = [a for a, _, _ in hits]
             inside = sum(
                 min(candidate.end, a.end) - max(candidate.start, a.start) for a in group
             )
@@ -129,11 +137,11 @@ class Analyzer:
             contains_all = (start, end) == (candidate.start, candidate.end)
             etype = candidate.type if contains_all else winner.type
             merged = Entity(etype, start, end, text[start:end], winner.confidence, winner.stage)
-            parts = [p for i in hits for p in accepted[i][1]] + [candidate]
-            accepted[hits[0]] = (merged, parts)
-            for i in reversed(hits[1:]):
-                del accepted[i]
+            parts = [p for _, members, _ in hits for p in members] + [candidate]
+            spans[lo:hi] = [(merged, parts, hits[0][2])]
+            starts[lo:hi] = [start]
 
+        accepted = [(e, parts) for e, parts, _ in sorted(spans, key=lambda s: s[2])]
         final = [e for e, _ in accepted if e.confidence >= config.accept_threshold]
         low_band = [e for e, _ in accepted if e.confidence < config.accept_threshold]
         # A final union may hold escalation-band parts (only with
@@ -205,17 +213,26 @@ def apply_stage2(
     if not extracted:
         return result
 
-    entities = list(result.entities)
+    # Stage-1 entities never overlap and every step below keeps it so; sorted
+    # by start (``starts`` mirrors it), the entities a span touches are one
+    # run found by bisection instead of a scan of the whole list.
+    entities = sorted(result.entities, key=lambda a: a.start)
+    starts = [a.start for a in entities]
     for e in extracted:
-        hits = [a for a in entities if e.start < a.end and a.start < e.end]
-        if not hits:
-            entities.append(e)
+        lo = bisect.bisect_right(starts, e.start)
+        if lo and entities[lo - 1].end > e.start:
+            lo -= 1
+        hi = bisect.bisect_left(starts, e.end, lo)
+        if lo == hi:
+            entities.insert(lo, e)
+            starts.insert(lo, e.start)
             continue
+        hits = entities[lo:hi]
         inside = sum(min(e.end, a.end) - max(e.start, a.start) for a in hits)
         if inside == e.end - e.start:
             continue
-        start = min(e.start, *(a.start for a in hits))
-        end = max(e.end, *(a.end for a in hits))
+        start = min(e.start, hits[0].start)
+        end = max(e.end, hits[-1].end)
         if (start, end) == (e.start, e.end):
             merged = e
         else:
@@ -223,13 +240,19 @@ def apply_stage2(
             merged = Entity(
                 best.type, start, end, result.text[start:end], best.confidence, best.stage
             )
-        hit_ids = {id(a) for a in hits}
-        entities = [a for a in entities if id(a) not in hit_ids] + [merged]
-    entities.sort(key=lambda e: e.start)
+        entities[lo:hi] = [merged]
+        starts[lo:hi] = [start]
+    # An escalation is confirmed if any extraction overlaps it: among the
+    # extractions that start before it ends, the furthest end must pass its start.
+    by_start = sorted(extracted, key=lambda e: e.start)
+    ex_starts = [e.start for e in by_start]
+    reach: list[int] = []  # reach[k]: the furthest end among by_start[: k + 1]
+    for e in by_start:
+        reach.append(max(e.end, reach[-1]) if reach else e.end)
     remaining = tuple(
         esc
         for esc in result.escalations
-        if not any(esc.start < e.end and e.start < esc.end for e in extracted)
+        if not (k := bisect.bisect_left(ex_starts, esc.end)) or reach[k - 1] <= esc.start
     )
     redacted, placeholders = apply_redactions(
         result.text, entities, numbered=cfg.numbered_placeholders

@@ -33,8 +33,13 @@ def apply_redactions(
         else:
             placeholders[entity.start] = f"[{entity.type.value}]"
 
-    # Replace right-to-left so earlier offsets stay valid.
-    redacted = text
-    for entity in reversed(ordered):
-        redacted = redacted[: entity.start] + placeholders[entity.start] + redacted[entity.end :]
-    return redacted, placeholders
+    # One pass over the text: re-slicing the whole string per entity would
+    # take time quadratic in the number of entities.
+    pieces: list[str] = []
+    pos = 0
+    for entity in ordered:
+        pieces.append(text[pos : entity.start])
+        pieces.append(placeholders[entity.start])
+        pos = entity.end
+    pieces.append(text[pos:])
+    return "".join(pieces), placeholders
