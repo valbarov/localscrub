@@ -619,3 +619,23 @@ def test_evaluate_warning_holds_no_note_text():
     for warning in record:
         assert MARKER not in str(warning.message)
         assert "Quimbleton" not in str(warning.message)
+
+
+@pytest.mark.parametrize(
+    ("host", "loopback"),
+    [
+        ("http://localhost:11434", True),
+        ("http://LOCALHOST.:11434", True),
+        ("http://127.0.0.1:11434", True),
+        ("http://127.8.9.10", True),
+        ("http://[::1]:11434", True),
+        ("http://192.0.2.10:11434", False),  # RFC 5737
+        ("https://gpu-box.example.org", False),
+        ("http://localhost.example.org", False),
+        ("http://0.0.0.0:11434", False),
+    ],
+)
+def test_is_loopback_host_decides_from_the_text_alone(host, loopback):
+    from localscrub.llm import is_loopback_host
+
+    assert is_loopback_host(host) is loopback

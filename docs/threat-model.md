@@ -17,26 +17,45 @@ sign-off stays human (a project non-goal in [ROADMAP.md](../ROADMAP.md)).
 
 ```
 input text ──> stage 1: in-process Python (regex/dictionaries/checksums)
-           ──> [ner] extra: in-process PyTorch inference, CPU, local weights
-           ──> stage 2 (--llm): HTTP to localhost:11434 (your Ollama server)
+           ──> [ner] extra: in-process PyTorch/ONNX inference, CPU, local weights
+           ──> stage 2 (--llm): HTTP to --ollama-host (default localhost:11434, your Ollama)
            ──> outputs: redacted text, JSON report, JSONL audit log — local files
 ```
 
-Complete inventory of network egress, none of which carries input text:
+Complete inventory of what in localscrub can reach the network. Only one row
+can carry your text, and only when you point it at another machine:
 
-| when | what goes out | contains your data? |
-|---|---|---|
-| `pip install localscrub` | package downloads from PyPI | no |
-| first `--ner` run | `obi/deid_roberta_i2b2` weights from Hugging Face | no |
-| `ollama pull` (manual) | model weights from the Ollama registry | no |
-| `localscrub mtsamples --fetch` | a public benchmark CSV (SHA-256 pinned) | no |
+| when | contacts | what is sent | your data? | how to turn it off |
+|---|---|---|---|---|
+| `pip install localscrub[...]` | PyPI | package downloads | no | install from a local wheelhouse |
+| an `--ner` run whose model is **not** in the local Hugging Face cache (once per model and revision) | `huggingface.co` (or `HF_ENDPOINT`) and its file CDN, over HTTPS | a request for the repo's file list, then the config, tokenizer and weight files, all at the pinned commit (`main` for an unpinned custom `--ner-model`); a User-Agent with the huggingface_hub and Python versions (Hub telemetry is off for this download); your Hugging Face token, if you configured one. A one-line notice on stderr says it is happening | no | `--offline` or `HF_HUB_OFFLINE=1`: a missing model is then an error. Pre-fill the cache on a connected machine and copy it in |
+| an `--ner` run whose model **is** cached, both backends, including the one-time ONNX export | nothing | nothing: the model loads from its local snapshot folder, with no update check and no metadata call | — | — |
+| `--llm`, `synth --diversify` | your Ollama server at `--ollama-host` | every prompt, which holds **the full note text** (synthetic notes for `synth`) | **yes, if the host is not this machine** | keep the default `localhost`; any other host prints a warning (see below) |
+| `ollama pull` (manual, not run by localscrub) | the Ollama registry | model downloads | no | pull once, then go offline |
+| `localscrub mtsamples --fetch` | `raw.githubusercontent.com` | one GET of a public benchmark CSV (SHA-256 checked) | no | omit `--fetch` and pass `--csv` |
 
-After models are cached, everything runs air-gapped. If `--ollama-host`
-points somewhere other than localhost, *you* have moved the trust boundary —
-the flag exists for LAN GPU boxes; pointing it at a hosted endpoint
-re-creates exactly the cloud-API data flow this project exists to avoid.
-The roadmap's optional Bedrock adapter, if it ships, will carry the same
-warning in bold: it is explicitly **not** local.
+The NER models are pinned to Hub commits: `obi/deid_roberta_i2b2` at
+`78f2152eb93ddd817290ce8dbe46f1a6685e09fc` and
+`OpenMed/OpenMed-PII-SuperClinical-Small-44M-v1` at
+`a2360d3f42526fc660ac3b2b2301e1c2d94eba61`. Any other `--ner-model` is
+unpinned unless you pass `--ner-revision <commit>`. Without it, you get
+whatever its `main` branch holds at first download, and later runs reuse that
+cached copy. The ONNX export is built locally from the cached snapshot. Its
+folder name carries the commit, so a changed pin never reuses an old export.
+
+Once the models are cached, nothing above runs except stage 2 against your
+own Ollama, so localscrub runs air-gapped. The scripts under `scripts/` (fine-tune and
+benchmark tools for maintainers, not installed by `pip`) load base models
+with the library defaults and do contact the Hub; they only ever read
+synthetic or public data.
+
+If `--ollama-host` is not `localhost` or a loopback address, *you* have
+moved the trust boundary. localscrub then prints a warning on stderr
+naming the host (and noting when the connection is `http://`, i.e.
+unencrypted), but does not block it. The flag exists for LAN GPU boxes;
+pointing it at a hosted endpoint re-creates exactly the cloud-API data flow
+this project exists to avoid. The roadmap's optional Bedrock adapter, if it
+ships, will carry the same warning in bold: it is explicitly **not** local.
 
 ## Fail-closed properties (enforced by code, tested in CI)
 
@@ -80,8 +99,11 @@ inputs may be adversarial, review escalations *and* stage-2 confirmations.
 **Model supply chain.** Both models run locally with no tool access and no
 network path, so a malicious model cannot exfiltrate — the exposure is
 detection quality, which the eval harness measures against *your* corpus.
-Weights come from Hugging Face / the Ollama registry under those
-ecosystems' integrity mechanisms; pin revisions if your policy requires it.
+The NER weights are pinned to a Hub commit (see the table above), so a
+changed or malicious upload to the model repo cannot silently change what
+is redacted. A custom `--ner-model` needs `--ner-revision` for the same
+guarantee. Ollama models are referenced by tag, not digest; pin them on the
+Ollama side if your policy requires it.
 
 **Output-side leaks.** Know what each artifact contains: the redacted text
 is the product; the **JSON report contains the original matched text** (it
@@ -120,7 +142,8 @@ stay clean.
 
 ## Operational checklist
 
-1. Pull models once, then run air-gapped if policy allows.
+1. Pull models once, then run air-gapped if policy allows; add `--offline`
+   so a missing model fails instead of downloading.
 2. Use `[ner]` at minimum for free-text clinical notes (see the
    [benchmark](benchmark.md) for why rules-only is not enough).
 3. Keep JSON reports under source-document controls; audit logs are the

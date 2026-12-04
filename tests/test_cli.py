@@ -320,13 +320,95 @@ def test_ollama_unreachable_is_one_line(note_file, monkeypatch):
 
 
 def test_ner_model_that_cannot_load_is_one_line(note_file, monkeypatch):
-    def broken(model, backend=None):
+    def broken(model, **kwargs):
         raise OSError(f"{model} is not a local folder\nsecond line\nthird line")
 
     monkeypatch.setattr("localscrub.cli.NerRecognizer", broken)
     result = runner.invoke(app, ["scrub", str(note_file), "--ner", "--ner-model", "made/up"])
     line = _one_line_error(result, 1)
     assert line.startswith("--ner-model made/up: cannot load")
+
+
+def _recording_ner(monkeypatch, calls):
+    from localscrub.recognizers import NerRecognizer
+
+    def fake(model, **kwargs):
+        calls.append((model, kwargs))
+        return NerRecognizer(pipeline=lambda text: [])
+
+    monkeypatch.setattr("localscrub.cli.NerRecognizer", fake)
+
+
+@pytest.mark.parametrize("command", ["scrub", "eval"])
+def test_ner_revision_and_offline_reach_the_loader(note_file, tmp_path, monkeypatch, command):
+    calls = []
+    _recording_ner(monkeypatch, calls)
+    target = note_file
+    if command == "eval":
+        target = tmp_path / "corpus.jsonl"
+        runner.invoke(app, ["synth", "-n", "1", "--out", str(target)])
+    flags = ["--ner", "--ner-model", "acme/ner", "--ner-revision", "a" * 40, "--offline"]
+    result = runner.invoke(app, [command, str(target), *flags])
+    assert result.exit_code == 0, result.output
+    [(model, kwargs)] = calls
+    assert model == "acme/ner"
+    assert kwargs["revision"] == "a" * 40
+    assert kwargs["offline"] is True
+
+
+def test_ner_defaults_leave_revision_to_the_pin_and_allow_downloads(note_file, monkeypatch):
+    calls = []
+    _recording_ner(monkeypatch, calls)
+    assert runner.invoke(app, ["scrub", str(note_file), "--ner"]).exit_code == 0
+    [(model, kwargs)] = calls
+    assert model == "obi/deid_roberta_i2b2"
+    assert kwargs["revision"] is None  # the loader applies PINNED_REVISIONS
+    assert kwargs["offline"] is False
+
+
+def test_ner_revision_with_a_local_folder_is_usage_error(note_file, tmp_path):
+    args = ["scrub", str(note_file), "--ner", "--ner-model", str(tmp_path), "--ner-revision", "x"]
+    assert "--ner-revision" in _one_line_error(runner.invoke(app, args), 2)
+
+
+def test_ner_model_not_cached_offline_is_one_line_without_paths(note_file, monkeypatch):
+    from localscrub.recognizers.ner import ModelNotCachedError
+
+    def missing(model, **kwargs):
+        raise ModelNotCachedError(f"{model} (revision abc) is not in the local cache")
+
+    monkeypatch.setattr("localscrub.cli.NerRecognizer", missing)
+    result = runner.invoke(app, ["scrub", str(note_file), "--ner", "--offline"])
+    line = _one_line_error(result, 1)
+    assert line == "--ner-model obi/deid_roberta_i2b2: obi/deid_roberta_i2b2 (revision abc) " + (
+        "is not in the local cache"
+    )
+    assert str(note_file.parent) not in result.output
+
+
+def _ok_llm(monkeypatch):
+    from localscrub.llm import OllamaClient
+
+    monkeypatch.setattr(OllamaClient, "generate", lambda self, prompt, **kw: '{"entities": []}')
+
+
+def test_remote_ollama_host_warns_once(note_file, monkeypatch):
+    _ok_llm(monkeypatch)
+    host = "http://192.0.2.10:11434"  # RFC 5737 documentation address
+    result = runner.invoke(app, ["scrub", str(note_file), "--llm", "--ollama-host", host])
+    assert result.exit_code == 0, result.output
+    warnings = [line for line in result.stderr.splitlines() if "--ollama-host" in line]
+    assert len(warnings) == 1
+    assert "192.0.2.10" in warnings[0] and "unencrypted" in warnings[0]
+    assert NOTE not in result.stderr
+
+
+@pytest.mark.parametrize("host", ["http://localhost:11434", "http://127.0.0.1:11434"])
+def test_loopback_ollama_host_does_not_warn(note_file, monkeypatch, host):
+    _ok_llm(monkeypatch)
+    result = runner.invoke(app, ["scrub", str(note_file), "--llm", "--ollama-host", host])
+    assert result.exit_code == 0, result.output
+    assert "--ollama-host" not in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -602,7 +684,7 @@ def test_batch_builds_models_once(tree, tmp_path, monkeypatch):
     class CountingNer:
         name = "ner"
 
-        def __init__(self, model, backend=None):
+        def __init__(self, model, **kwargs):
             counts["ner"] += 1
 
         def analyze(self, text):

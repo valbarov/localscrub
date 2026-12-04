@@ -32,24 +32,41 @@ Two inference backends run the same model. ``torch`` (the default) is the
 stock transformers pipeline. ``onnx`` runs an int8-quantized ONNX export
 through onnxruntime (the ``[ner-onnx]`` extra): on the MTSamples benchmark
 it is ~3x faster and uses half the RAM with identical scores. The export is
-built once on first use and cached under ``~/.cache/localscrub/onnx``
-(override with ``LOCALSCRUB_CACHE``); pass a directory as ``model`` to use
-an export you built yourself.
+built once on first use, locally from the cached weights, and cached under
+``~/.cache/localscrub/onnx`` in a folder named after the model and the
+commit it was built from (override the root with ``LOCALSCRUB_CACHE``);
+pass a directory as ``model`` to use an export you built yourself.
 
 Any Hugging Face token-classification checkpoint with a known label set can
 stand in for the default via ``model=``: the i2b2 labels of the default, or
 the Nemotron-PII labels of the ``OpenMed/OpenMed-PII-*`` family (Apache-2.0;
 the 44M Small model matches the default's recall on the MTSamples benchmark
 with better name precision, at a third of the cost).
+
+Where the weights come from, and when the network is used:
+
+- The default model and the OpenMed 44M Small model are pinned to a Hub
+  commit (``PINNED_REVISIONS``), so a changed upload cannot change what is
+  redacted. Any other Hub id loads ``revision=`` if given; without one it is
+  whatever the repo's ``main`` branch holds when it is first downloaded.
+- Loading is local first: a model already in the Hugging Face cache loads
+  from its snapshot folder with no network access at all (no update checks,
+  no metadata calls). Only a model missing from the cache is downloaded,
+  once, with a notice on stderr; Hub telemetry is off for that download.
+- ``offline=True`` (or ``HF_HUB_OFFLINE=1``) makes a missing model a
+  :class:`ModelNotCachedError` instead of a download.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import shutil
+import sys
 import tempfile
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, ClassVar, Protocol
@@ -57,6 +74,22 @@ from typing import Any, ClassVar, Protocol
 from localscrub.entities import Entity, EntityType, Stage
 
 DEFAULT_NER_MODEL = "obi/deid_roberta_i2b2"
+#: the Hub commit of DEFAULT_NER_MODEL that localscrub loads
+DEFAULT_NER_REVISION = "78f2152eb93ddd817290ce8dbe46f1a6685e09fc"
+#: the documented alternative (``--ner-model``) and its pinned commit
+OPENMED_NER_MODEL = "OpenMed/OpenMed-PII-SuperClinical-Small-44M-v1"
+OPENMED_NER_REVISION = "a2360d3f42526fc660ac3b2b2301e1c2d94eba61"
+
+#: Hub id -> the commit loaded when no revision is given. Any other id
+#: without a revision follows the repo's ``main`` branch at download time.
+PINNED_REVISIONS: dict[str, str] = {
+    DEFAULT_NER_MODEL: DEFAULT_NER_REVISION,
+    OPENMED_NER_MODEL: OPENMED_NER_REVISION,
+}
+
+_COMMIT_HASH = re.compile(r"^[0-9a-f]{40}$")
+_TRUE_VALUES = {"1", "ON", "YES", "TRUE"}
+_DEFAULT_ENDPOINT = "https://huggingface.co"
 
 
 class NerBackend(StrEnum):
@@ -247,29 +280,197 @@ class TokenClassifier(Protocol):
     def __call__(self, text: str) -> list[dict[str, Any]]: ...
 
 
-def _load_pipeline(model: str) -> TokenClassifier:
-    try:
-        from transformers import pipeline
-    except ImportError as exc:  # pragma: no cover - exercised only without the extra
+#: one line for the user (download and export notices); never note text
+Notify = Callable[[str], None]
+
+
+def _stderr_notice(message: str) -> None:
+    print(message, file=sys.stderr)
+
+
+class ModelNotCachedError(RuntimeError):
+    """The model is not in the local cache and downloads are off.
+
+    The message names the model and revision only: no file system paths.
+    """
+
+
+def resolve_revision(model: str, revision: str | None = None) -> str | None:
+    """The Hub revision to load: ``revision``, else the pin for ``model``, else None (main)."""
+    if revision:
+        return revision
+    if Path(model).is_dir():
+        return None
+    return PINNED_REVISIONS.get(model)
+
+
+def _describe(revision: str | None) -> str:
+    if revision is None:
+        return "unpinned: the repo's main branch"
+    shown = revision[:12] if _COMMIT_HASH.match(revision) else revision
+    return f"revision {shown}"
+
+
+def _offline_env() -> bool:
+    """``HF_HUB_OFFLINE`` (or the older ``TRANSFORMERS_OFFLINE``) is set to a true value."""
+    return any(
+        os.environ.get(name, "").strip().upper() in _TRUE_VALUES
+        for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+    )
+
+
+def _require(extra: str, *modules: str) -> None:
+    """Raise a one-line ImportError naming the extra when one of ``modules`` is missing."""
+    if any(importlib.util.find_spec(name) is None for name in modules):
         raise ImportError(
-            "the [ner] extra is not installed; run: pip install 'localscrub[ner]'"
-        ) from exc
-    return pipeline("token-classification", model=model, aggregation_strategy="first")
+            f"the [{extra}] extra is not installed; run: pip install 'localscrub[{extra}]'"
+        )
 
 
-def onnx_cache_dir(model: str = DEFAULT_NER_MODEL) -> Path:
-    """Where the int8 ONNX export of ``model`` lives (or will, after first use)."""
+def _is_complete(folder: Path) -> bool:
+    """A snapshot folder holds a config, weights, and a tokenizer, so it can load."""
+    weights = any(folder.glob("*.safetensors")) or any(folder.glob("pytorch_model*.bin"))
+    tokenizer = (folder / "tokenizer.json").is_file() or (
+        folder / "tokenizer_config.json"
+    ).is_file()
+    return (folder / "config.json").is_file() and weights and tokenizer
+
+
+def _cached_snapshot(model: str, revision: str | None) -> Path | None:
+    """The local snapshot folder of ``model`` at ``revision``, or None; never uses the network.
+
+    A branch name (or None, meaning ``main``) resolves through the cache's
+    own ``refs/`` file, so an unpinned model keeps loading the copy it
+    downloaded first.
+    """
+    from huggingface_hub import snapshot_download
+
+    try:
+        folder = Path(snapshot_download(model, revision=revision, local_files_only=True))
+    except (OSError, ValueError):  # LocalEntryNotFoundError; an id the Hub would reject
+        return None
+    return folder if _is_complete(folder) else None
+
+
+#: top-level files fetched besides the weights: configs, vocabularies, merges,
+#: sentencepiece models. Subfolders (other formats, checkpoints) are skipped.
+_FETCH_SUFFIXES = (".json", ".txt", ".model")
+
+
+def _download_snapshot(model: str, revision: str | None) -> Path:
+    """Download what loading ``model`` needs into the Hugging Face cache; return the folder.
+
+    Safetensors weights when the repo has them, else ``pytorch_model*.bin``.
+    Fetching only these files (not ``from_pretrained``) also keeps
+    transformers from starting its safetensors auto-conversion request for
+    .bin-only repos.
+    """
+    from huggingface_hub import HfApi, snapshot_download
+
+    names = [s.rfilename for s in HfApi().model_info(model, revision=revision).siblings or ()]
+    top = [name for name in names if "/" not in name]
+    weights = [name for name in top if name.endswith(".safetensors")] or [
+        name for name in top if name.startswith("pytorch_model") and name.endswith(".bin")
+    ]
+    wanted = [name for name in top if name.endswith(_FETCH_SUFFIXES)] + weights
+    return Path(snapshot_download(model, revision=revision, allow_patterns=wanted))
+
+
+@contextmanager
+def _hub_telemetry_off() -> Iterator[None]:
+    """``HF_HUB_DISABLE_TELEMETRY`` for the duration: the user agent drops its extras.
+
+    huggingface_hub reads the flag on every request, so setting the module
+    constant works even when the library was imported before us.
+    """
+    from huggingface_hub import constants
+
+    before = constants.HF_HUB_DISABLE_TELEMETRY
+    constants.HF_HUB_DISABLE_TELEMETRY = True
+    try:
+        yield
+    finally:
+        constants.HF_HUB_DISABLE_TELEMETRY = before
+
+
+def _model_source(model: str, revision: str | None, *, offline: bool, notify: Notify) -> Path:
+    """A local folder holding ``model`` at ``revision``: the cache first, a download last.
+
+    ``model`` may be a local folder (returned as is). A Hub id found complete
+    in the cache costs no network access. A missing one raises
+    :class:`ModelNotCachedError` when ``offline`` or ``HF_HUB_OFFLINE`` is
+    set; otherwise it is downloaded after one notice.
+    """
+    path = Path(model)
+    if path.is_dir():
+        if revision is not None:
+            raise ValueError("a revision applies to a Hugging Face Hub id, not to a local folder")
+        return path
+    cached = _cached_snapshot(model, revision)
+    if cached is not None:
+        return cached
+    if offline or _offline_env():
+        raise ModelNotCachedError(
+            f"{model} ({_describe(revision)}) is not in the local Hugging Face cache and "
+            "downloads are off (--offline or HF_HUB_OFFLINE); run once with downloads on "
+            "to fetch it"
+        )
+    endpoint = (os.environ.get("HF_ENDPOINT") or _DEFAULT_ENDPOINT).rstrip("/")
+    notify(
+        f"downloading NER model {model} ({_describe(revision)}) from {endpoint}; "
+        "one time, later runs load it from the local cache"
+    )
+    with _hub_telemetry_off():
+        return _download_snapshot(model, revision)
+
+
+def _torch_pipeline(folder: Path) -> TokenClassifier:
+    """The token-classification pipeline over a local model folder (no network)."""
+    from transformers import AutoModelForTokenClassification, AutoTokenizer, pipeline
+
+    # A folder path, not a Hub id: transformers then skips its Hub calls (update
+    # checks, chat-template and file listings), which ``local_files_only`` alone
+    # does not all cover.
+    return pipeline(
+        "token-classification",
+        model=AutoModelForTokenClassification.from_pretrained(folder, local_files_only=True),
+        tokenizer=AutoTokenizer.from_pretrained(folder, local_files_only=True),
+        aggregation_strategy="first",
+    )
+
+
+def _load_pipeline(
+    model: str,
+    revision: str | None = None,
+    *,
+    offline: bool = False,
+    notify: Notify = _stderr_notice,
+) -> TokenClassifier:
+    _require("ner", "transformers", "huggingface_hub")
+    revision = resolve_revision(model, revision)
+    return _torch_pipeline(_model_source(model, revision, offline=offline, notify=notify))
+
+
+def onnx_cache_dir(model: str = DEFAULT_NER_MODEL, revision: str | None = None) -> Path:
+    """Where the int8 ONNX export of ``model`` at ``revision`` lives (or will).
+
+    The folder name carries the revision (the pin when none is given, else
+    ``main``), so changing the pin never reuses an export of other weights.
+    """
+    revision = revision or PINNED_REVISIONS.get(model) or "main"
     root = Path(os.environ.get("LOCALSCRUB_CACHE") or Path.home() / ".cache" / "localscrub")
-    return root / "onnx" / f"{model.replace('/', '--')}-int8"
+    name = f"{model}--{revision}".replace("/", "--")
+    return root / "onnx" / f"{name}-int8"
 
 
-def _export_onnx_int8(model: str, out: Path) -> None:
-    """Export ``model`` to ONNX and dynamically quantize it to int8 into ``out``.
+def _export_onnx_int8(source: Path, out: Path) -> None:
+    """Export the model in local folder ``source`` to ONNX, quantized to int8, into ``out``.
 
     Dynamic (weight-only) quantization needs no calibration data, which is
     what makes a one-shot export on the user's machine safe. The VNNI config
     keeps full int8 range; CPUs without AVX-512 VNNI still run it, just
-    with less of the speed-up.
+    with less of the speed-up. ``source`` is a local folder, so the export
+    makes no network access.
     """
     from optimum.onnxruntime import ORTModelForTokenClassification, ORTQuantizer
     from optimum.onnxruntime.configuration import AutoQuantizationConfig
@@ -277,10 +478,13 @@ def _export_onnx_int8(model: str, out: Path) -> None:
 
     # build next to the target and rename last, so an interrupted export never
     # leaves a half-written directory that later runs would trust
+    out.parent.mkdir(parents=True, exist_ok=True)
     staging = out.with_name(out.name + ".partial")
     shutil.rmtree(staging, ignore_errors=True)
     with tempfile.TemporaryDirectory() as fp32:
-        ORTModelForTokenClassification.from_pretrained(model, export=True).save_pretrained(fp32)
+        ORTModelForTokenClassification.from_pretrained(
+            source, export=True, local_files_only=True
+        ).save_pretrained(fp32)
         quantizer = ORTQuantizer.from_pretrained(fp32)
         quantizer.quantize(
             save_dir=staging,
@@ -288,39 +492,57 @@ def _export_onnx_int8(model: str, out: Path) -> None:
                 is_static=False, per_channel=False
             ),
         )
-    AutoTokenizer.from_pretrained(model).save_pretrained(staging)
+    AutoTokenizer.from_pretrained(source, local_files_only=True).save_pretrained(staging)
     staging.replace(out)
 
 
-def _load_onnx_pipeline(model: str) -> TokenClassifier:
-    try:
-        from optimum.onnxruntime import ORTModelForTokenClassification
-        from transformers import AutoTokenizer, pipeline
-    except ImportError as exc:  # pragma: no cover - exercised only without the extra
-        raise ImportError(
-            "the [ner-onnx] extra is not installed; run: pip install 'localscrub[ner-onnx]'"
-        ) from exc
-    path = Path(model)
-    if not path.is_dir():
-        path = onnx_cache_dir(model)
-        if not path.is_dir():
-            _export_onnx_int8(model, path)
-    onnx_files = sorted(path.glob("*.onnx"))
+def _onnx_pipeline(folder: Path) -> TokenClassifier:
+    """The token-classification pipeline over a local ONNX export (no network)."""
+    from optimum.onnxruntime import ORTModelForTokenClassification
+    from transformers import AutoTokenizer, pipeline
+
+    onnx_files = sorted(folder.glob("*.onnx"))
     if not onnx_files:
-        raise FileNotFoundError(f"no .onnx model in {path}")
+        raise FileNotFoundError(f"no .onnx model in {folder}")
     # prefer the quantized file when an export dir holds both
     quantized = [f for f in onnx_files if "quantized" in f.name]
     onnx_file = (quantized or onnx_files)[0].name
-    ort_model = ORTModelForTokenClassification.from_pretrained(path, file_name=onnx_file)
+    ort_model = ORTModelForTokenClassification.from_pretrained(
+        folder, file_name=onnx_file, local_files_only=True
+    )
     return pipeline(
         "token-classification",
         model=ort_model,
-        tokenizer=AutoTokenizer.from_pretrained(path),
+        tokenizer=AutoTokenizer.from_pretrained(folder, local_files_only=True),
         aggregation_strategy="first",
     )
 
 
-_LOADERS = {NerBackend.TORCH: _load_pipeline, NerBackend.ONNX: _load_onnx_pipeline}
+def _load_onnx_pipeline(
+    model: str,
+    revision: str | None = None,
+    *,
+    offline: bool = False,
+    notify: Notify = _stderr_notice,
+) -> TokenClassifier:
+    _require("ner-onnx", "optimum", "onnxruntime", "transformers", "huggingface_hub")
+    path = Path(model)
+    if path.is_dir():  # an export the user built
+        if revision is not None:
+            raise ValueError("a revision applies to a Hugging Face Hub id, not to a local folder")
+        return _onnx_pipeline(path)
+    revision = resolve_revision(model, revision)
+    source = _model_source(model, revision, offline=offline, notify=notify)
+    # the snapshot folder is named after the commit it holds: exact even unpinned
+    commit = source.name if _COMMIT_HASH.match(source.name) else revision
+    export = onnx_cache_dir(model, commit)
+    if not export.is_dir():
+        notify(
+            f"exporting {model} ({_describe(commit)}) to int8 ONNX in {export}; "
+            "one time, a few minutes, no network"
+        )
+        _export_onnx_int8(source, export)
+    return _onnx_pipeline(export)
 
 
 class NerRecognizer:
@@ -332,6 +554,13 @@ class NerRecognizer:
 
     ``backend`` picks the inference engine (see module docstring); an
     explicit ``pipeline`` bypasses loading altogether.
+
+    ``revision`` is the Hub commit (or branch/tag) of ``model``; left unset,
+    a model in ``PINNED_REVISIONS`` loads its pin and any other Hub id its
+    ``main`` branch as first downloaded. A model in the local cache loads
+    with no network access; a missing one is downloaded once (``notify``
+    gets one line; stderr by default) unless ``offline`` is set, which
+    raises :class:`ModelNotCachedError` instead.
 
     ``label_map`` translates the model's labels into our taxonomy. Left
     unset, it is detected from the loaded model's label set (i2b2-style or
@@ -359,6 +588,9 @@ class NerRecognizer:
         *,
         pipeline: TokenClassifier | None = None,
         backend: NerBackend | str = NerBackend.TORCH,
+        revision: str | None = None,
+        offline: bool = False,
+        notify: Notify | None = None,
         label_map: dict[str, EntityType] | None = None,
         confidence_cap: float = 0.95,
         case_recheck: bool = True,
@@ -366,7 +598,10 @@ class NerRecognizer:
         max_tokens: int | None = None,
     ) -> None:
         self.backend = NerBackend(backend)
-        self._pipeline = pipeline if pipeline is not None else _LOADERS[self.backend](model)
+        if pipeline is None:
+            load = _load_onnx_pipeline if self.backend is NerBackend.ONNX else _load_pipeline
+            pipeline = load(model, revision, offline=offline, notify=notify or _stderr_notice)
+        self._pipeline = pipeline
         if label_map is None:
             config = getattr(getattr(self._pipeline, "model", None), "config", None)
             id2label = getattr(config, "id2label", None)

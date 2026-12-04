@@ -7,12 +7,30 @@ backends (vLLM, Bedrock) implement the same ``generate`` shape later.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_MODEL = "qwen3:14b"
 DEFAULT_HOST = "http://localhost:11434"
+
+
+def is_loopback_host(host: str) -> bool:
+    """True when the URL ``host`` names this machine: ``localhost`` or a loopback IP.
+
+    Decided from the text alone, with no DNS lookup. Anything else (a LAN
+    name, a LAN address, a hosted endpoint) means prompts, which hold the
+    note text, leave this machine.
+    """
+    name = (urllib.parse.urlsplit(host).hostname or "").rstrip(".").lower()
+    if name == "localhost" or name.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
 
 
 class OllamaError(RuntimeError):
@@ -35,7 +53,12 @@ class OllamaError(RuntimeError):
 
 
 class OllamaClient:
-    """Blocking single-prompt completion against a local Ollama server."""
+    """Blocking single-prompt completion against a local Ollama server.
+
+    Every prompt carries note text. With a ``host`` that is not loopback
+    (see :func:`is_loopback_host`) that text goes over the network to that
+    machine, in clear text for ``http://``; the CLI warns about it.
+    """
 
     def __init__(
         self,
