@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 
@@ -319,3 +320,116 @@ def test_evaluate_retries_transient_llm_failure():
 
     report = evaluate(generate_corpus(3, seed=21), stage2=FlakyLlm())
     assert report.llm_failures == 0
+
+
+# --- PHI never reaches error text ------------------------------------------
+
+MARKER = "Zelda Quimbleton 1947-03-09"  # made up; must never show in error text
+MARKED_NOTE = f"Pt {MARKER} seen today, MRN 55501234."
+
+
+def assert_no_marker(exc):
+    for shown in (str(exc), repr(exc), repr(exc.args)):
+        assert MARKER not in shown
+        assert "Quimbleton" not in shown
+    # nothing in the chain may carry it either (e.g. JSONDecodeError.doc)
+    assert exc.__cause__ is None
+    assert exc.__context__ is None or exc.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        f'Sure! The names are "{MARKER}" and more',  # not JSON at all
+        f'{{"entities": [{{"type": "NAME", "text": "{MARKER}',  # truncated, no complete item
+        json.dumps({MARKER: "NAME"}),  # wrong keys: the key itself is note text
+        json.dumps([{"type": "NAME", "text": MARKER}]),  # bare list
+        json.dumps(MARKER),  # bare string
+        json.dumps({"entities": {"text": MARKER}}),  # entities not a list
+    ],
+)
+def test_malformed_reply_error_text_holds_no_note_text(reply):
+    with pytest.raises(OllamaError, match="stage-2 reply") as info:
+        LlmExtractor(FakeClient(reply)).extract(MARKED_NOTE)
+    assert_no_marker(info.value)
+    assert f"{len(reply)}" in str(info.value)  # length is a safe, useful fact
+    # the raw reply stays available for debugging, off the message
+    assert info.value.reply == reply
+
+
+def test_not_json_error_reports_position():
+    with pytest.raises(OllamaError, match=re.escape("Expecting value (char 0 of 8)")) as info:
+        LlmExtractor(FakeClient("not json")).extract(NOTE)
+    assert info.value.reply == "not json"
+
+
+class FakeResponse:
+    def __init__(self, body):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return self.body
+
+
+def _client_with(monkeypatch, outcome):
+    import urllib.request
+
+    from localscrub.llm import OllamaClient
+
+    def fake_urlopen(request, timeout):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return FakeResponse(outcome)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    return OllamaClient(model="fake-model", host="http://localhost:1")
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [
+        (b'{"oops": "' + MARKER.encode() + b'"', "not JSON"),  # cut-off echo of the prompt
+        (MARKER.encode() + b"\x80\xff", "not valid text"),  # broken UTF-8
+        (json.dumps([MARKER]).encode(), "JSON list"),
+        (json.dumps({"error": MARKER}).encode(), "keys ['error']"),
+    ],
+)
+def test_ollama_bad_body_error_text_holds_no_body(monkeypatch, outcome, expected):
+    client = _client_with(monkeypatch, outcome)
+    with pytest.raises(OllamaError, match=re.escape(expected)) as info:
+        client.generate(MARKED_NOTE)
+    assert_no_marker(info.value)
+
+
+def test_ollama_http_error_body_is_not_echoed(monkeypatch):
+    import io
+    import urllib.error
+
+    body = json.dumps({"error": f"cannot process prompt: {MARKER}"}).encode()
+    http_error = urllib.error.HTTPError(
+        "http://localhost:1/api/generate", 500, "Internal Server Error", {}, io.BytesIO(body)
+    )
+    client = _client_with(monkeypatch, http_error)
+    with pytest.raises(OllamaError, match="HTTP 500") as info:
+        client.generate(MARKED_NOTE)
+    assert "fake-model" in str(info.value)
+    assert_no_marker(info.value)
+
+
+def test_evaluate_warning_holds_no_note_text():
+    from localscrub.corpus import SyntheticNote
+
+    note = SyntheticNote(id="z", note_type="test", text=MARKED_NOTE, spans=())
+    bad_reply = f'{{"entities": [{{"type": "NAME", "text": "{MARKER}'
+    with pytest.warns(RuntimeWarning, match="scored without it") as record:
+        report = evaluate([note], stage2=LlmExtractor(FakeClient(bad_reply)))
+    assert report.llm_failures == 1
+    for warning in record:
+        assert MARKER not in str(warning.message)
+        assert "Quimbleton" not in str(warning.message)

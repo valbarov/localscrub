@@ -27,7 +27,9 @@ from localscrub.recognizers.ner import DEFAULT_NER_MODEL, onnx_cache_dir
 from localscrub.report import build_report, write_audit
 from localscrub.stage2 import LlmExtractor
 
-app = typer.Typer(name="localscrub", no_args_is_help=True)
+# Never print local variables in a crash traceback: they hold the note text.
+# (typer's default has changed across versions; pin it.)
+app = typer.Typer(name="localscrub", no_args_is_help=True, pretty_exceptions_show_locals=False)
 
 
 @app.callback()

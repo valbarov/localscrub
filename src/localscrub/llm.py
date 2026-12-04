@@ -16,7 +16,22 @@ DEFAULT_HOST = "http://localhost:11434"
 
 
 class OllamaError(RuntimeError):
-    """The Ollama server could not be reached or returned garbage."""
+    """The Ollama server could not be reached or returned garbage.
+
+    The message (``str``, ``repr``, ``args``) carries only non-sensitive
+    facts — failure kind, lengths, status codes, JSON error positions — so
+    it is safe for stderr, warnings, and logs. A model reply quotes the
+    note, so the raw text never goes into the message.
+
+    ``reply`` is the raw text that failed, when there is one, kept for
+    debugging. **It is sensitive** (it may hold PHI from the note): it is
+    not part of ``str``/``repr``/``args``, and nothing in localscrub prints
+    or logs it.
+    """
+
+    def __init__(self, message: str, *, reply: str | None = None) -> None:
+        super().__init__(message)
+        self.reply = reply
 
 
 class OllamaClient:
@@ -69,12 +84,35 @@ class OllamaClient:
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
+        # Error text below never includes a response body: Ollama error and
+        # echo bodies can quote the prompt, i.e. the note.
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                data = json.load(response)
-        except (OSError, urllib.error.URLError, ValueError) as exc:
+                body = response.read()
+        except urllib.error.HTTPError as exc:
+            # the HTTPError holds the unread error body; drop it from the chain
+            raise OllamaError(
+                f"Ollama request to {self.host} failed: HTTP {exc.code} (model {self.model})"
+            ) from None
+        except (OSError, urllib.error.URLError) as exc:
+            # connection-level errors (refused, timeout, DNS) carry no body
             raise OllamaError(f"Ollama request to {self.host} failed: {exc}") from exc
+        try:
+            data = json.loads(body)
+        except json.JSONDecodeError as exc:
+            # from None: exc.doc is the whole body
+            raise OllamaError(
+                f"Ollama response from {self.host} is not JSON: {exc.msg} "
+                f"(char {exc.pos} of {len(body)} bytes)"
+            ) from None
+        except ValueError:  # UnicodeDecodeError; exc.object is the whole body
+            raise OllamaError(
+                f"Ollama response from {self.host} is not valid text ({len(body)} bytes)"
+            ) from None
+        if not isinstance(data, dict):
+            raise OllamaError(f"unexpected Ollama response shape: JSON {type(data).__name__}")
         reply = data.get("response")
         if not isinstance(reply, str):
-            raise OllamaError(f"unexpected Ollama response shape: {list(data)}")
+            # key names are the server's schema, never values from the note
+            raise OllamaError(f"unexpected Ollama response shape: keys {sorted(data)[:8]}")
         return reply
