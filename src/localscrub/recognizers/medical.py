@@ -4,6 +4,9 @@ These identifiers have no intrinsic format — a bare MRN is indistinguishable
 from any other number — so stage 1 only detects the *labeled* forms, where the
 label itself is the evidence. Unlabeled instances are context-dependent PHI
 and belong to stage 2.
+
+Labeled values have a minimum length but no maximum: a value longer than
+usual is taken whole, because cutting it would leave its tail in the text.
 """
 
 from __future__ import annotations
@@ -25,8 +28,9 @@ class MrnRecognizer(RegexRecognizer):
                 r"(?:/(?:MRN|patient identifier))?\s*(?:is\s*)?[:#]?\s*"
                 r"(?P<id>"
                 r"\d{3} \d{3} \d{3,4}(?!\d)"  # grouped digits: 066 889 980
-                r"|\d{2,8}/\d{2,8}(?![/\d])"  # slashed: 095919/71 (but not a date)
-                r"|(?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,12}"
+                r"|\d{2,}/\d{2,}(?![/\d])"  # slashed: 095919/71 (but not a date)
+                # A slash after the value continues it (A1234/56): no tail is left.
+                r"|(?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,}(?:/[A-Za-z0-9-]+)*"
                 r")",
                 re.IGNORECASE,
             ),
@@ -49,7 +53,7 @@ class AccessionIdRecognizer(RegexRecognizer):
         Pattern(
             re.compile(
                 r"\b(?:accession|specimen)\s*(?:id|number|no\.?|#)\s*(?:is\s*)?[:#]?\s*"
-                r"(?P<id>(?=[A-Za-z/-]*\d)[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+){0,3})",
+                r"(?P<id>(?=[A-Za-z/-]*\d)[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+)*)",
                 re.IGNORECASE,
             ),
             confidence=0.90,
@@ -58,7 +62,7 @@ class AccessionIdRecognizer(RegexRecognizer):
     )
 
     def validate(self, match: re.Match[str]) -> float | None:
-        return 0.0 if 5 <= len(match.group("id")) <= 17 else None
+        return 0.0 if len(match.group("id")) >= 5 else None
 
 
 class LicenseNumberRecognizer(RegexRecognizer):
@@ -80,7 +84,7 @@ class LicenseNumberRecognizer(RegexRecognizer):
                 r"|professional\s+(?:id|identifier)"
                 r"|(?:clinician|physician|provider|nurse|rn)\s+(?:id|identifier)"
                 r")\s*(?:is\s*)?[:#]?\s*"
-                r"(?P<id>(?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,15})",
+                r"(?P<id>(?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,})",
                 re.IGNORECASE,
             ),
             confidence=0.85,
@@ -96,7 +100,7 @@ class HealthPlanIdRecognizer(RegexRecognizer):
         Pattern(
             re.compile(
                 r"\b(?:member|policy|plan|beneficiary|subscriber)\s*(?:id|number|no\.?|#)"
-                r"\s*[:#]?\s*(?P<id>(?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,17})",
+                r"\s*[:#]?\s*(?P<id>(?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,})",
                 re.IGNORECASE,
             ),
             confidence=0.85,
