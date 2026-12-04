@@ -227,7 +227,8 @@ penalized for being right. Redaction recall is the number to trust here.
   narrative mentions, are the hard boundary case.
 - Real prose stress-tested the engineering, not just the models. Three
   fixes came out of this step: NER chunking for >512-token documents
-  (overlapping 1500-char windows), `num_ctx` 8192 for stage 2 (Ollama's
+  (overlapping 1500-char windows; later made token-aware, since dense lab
+  values can pass 512 tokens in 1500 characters), `num_ctx` 8192 for stage 2 (Ollama's
   4096 default would silently truncate long notes), and a `num_predict`
   cap + salvage parser after one uncapped schema-constrained generation
   looped past a 10-minute timeout. Truncated extraction lists are now

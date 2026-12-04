@@ -49,7 +49,7 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, ClassVar, Protocol
@@ -138,27 +138,106 @@ _LINE_START_WORD_MAX = 25
 #: sentence punctuation the model drags into a span is never the identifier's
 _TRAILING_JUNK = re.compile(r"[\s.,;:]+$")
 
-#: character windows sized well under the model's 512-token limit
-_CHUNK_CHARS = 1500
-_CHUNK_OVERLAP = 200
+#: The pipeline truncates its input at the model's length limit and says
+#: nothing, so every text sent to it is first cut into windows measured in
+#: *tokens*. Characters are no proxy: dense lab values or hex-like IDs run
+#: 0.5-0.7 tokens per character, so 1500 characters can be 1000 tokens.
+#: Used when neither the tokenizer nor the model config gives a limit.
+_DEFAULT_MAX_TOKENS = 512
+#: room kept free in each window for the tokenizer re-cutting a window's
+#: first and last word differently than it did inside the full text
+_TOKEN_MARGIN = 16
+#: overlap between windows, enough for a long name plus its context
+_WINDOW_OVERLAP_TOKENS = 64
+#: a model limit above this is a "no limit set" placeholder, not a limit
+_SANE_MAX_TOKENS = 100_000
+
+#: char (start, end) of each token of a text, in order
+TokenSpans = Callable[[str], Sequence[tuple[int, int]]]
 
 
-def _chunks(text: str) -> list[tuple[int, str]]:
-    """(offset, window) pairs covering ``text`` with overlap, split at spaces."""
-    if len(text) <= _CHUNK_CHARS:
+def _byte_spans(text: str) -> list[tuple[int, int]]:
+    """One "token" per UTF-8 byte: an upper bound for any subword tokenizer.
+
+    The fallback when the classifier exposes no fast tokenizer (an injected
+    pipeline, a test fake): windows come out smaller than needed, never larger.
+    """
+    return [(i, i + 1) for i, char in enumerate(text) for _ in range(len(char.encode()))]
+
+
+def _tokenizer_spans(tokenizer: Any) -> TokenSpans:
+    def spans(text: str) -> Sequence[tuple[int, int]]:
+        encoded = tokenizer(
+            text,
+            add_special_tokens=False,
+            return_offsets_mapping=True,
+            truncation=False,
+            verbose=False,
+        )
+        return encoded["offset_mapping"]
+
+    return spans
+
+
+def _window_budget(pipeline: Any) -> int:
+    """Content tokens one window may hold for ``pipeline``'s model.
+
+    The limit is the smallest of the tokenizer's ``model_max_length`` and
+    the model's ``max_position_embeddings`` (less two: RoBERTa-style models
+    reserve two positions), minus the special tokens the pipeline adds and a
+    safety margin.
+    """
+    tokenizer = getattr(pipeline, "tokenizer", None)
+    config = getattr(getattr(pipeline, "model", None), "config", None)
+    limits = []
+    model_max = getattr(tokenizer, "model_max_length", None)
+    if isinstance(model_max, int) and 0 < model_max < _SANE_MAX_TOKENS:
+        limits.append(model_max)
+    positions = getattr(config, "max_position_embeddings", None)
+    if isinstance(positions, int) and 2 < positions < _SANE_MAX_TOKENS:
+        limits.append(positions - 2)
+    limit = min(limits, default=_DEFAULT_MAX_TOKENS)
+    specials = 2
+    if hasattr(tokenizer, "num_special_tokens_to_add"):
+        specials = int(tokenizer.num_special_tokens_to_add())
+    return max(limit - specials - _TOKEN_MARGIN, 8)
+
+
+def _windows(text: str, spans: Sequence[tuple[int, int]], budget: int) -> list[tuple[int, str]]:
+    """(offset, window) pairs covering ``text``, each at most ``budget`` tokens.
+
+    Windows overlap by ``_WINDOW_OVERLAP_TOKENS`` (at most a quarter of the
+    budget) and are cut before a word when a word starts in the back half of
+    the window; a single "word" longer than that (a base64 blob) is cut
+    inside. Every character of ``text`` is in some window.
+    """
+    count = len(spans)
+    if count <= budget:
         return [(0, text)]
+    overlap = min(_WINDOW_OVERLAP_TOKENS, budget // 4)
+
+    def starts_word(index: int) -> bool:
+        start = spans[index][0]
+        return start > 0 and text[start - 1].isspace()
+
     windows: list[tuple[int, str]] = []
-    start = 0
-    while start < len(text):
-        end = min(start + _CHUNK_CHARS, len(text))
-        if end < len(text):
-            space = text.rfind(" ", start + _CHUNK_CHARS // 2, end)
-            if space != -1:
-                end = space
-        windows.append((start, text[start:end]))
-        if end == len(text):
-            break
-        start = max(end - _CHUNK_OVERLAP, start + 1)
+    first, char_start = 0, 0
+    while first + budget < count:
+        cut = first + budget  # the first token left out of this window
+        for index in range(cut, first + budget // 2, -1):
+            if starts_word(index):
+                cut = index
+                break
+        char_end = spans[cut][0]
+        windows.append((char_start, text[char_start:char_end]))
+        # the next window starts `overlap` tokens back, at a word start if one is near
+        nxt = cut - overlap
+        for index in range(nxt, max(nxt - overlap, first + 1) - 1, -1):
+            if starts_word(index):
+                nxt = index
+                break
+        first, char_start = nxt, spans[nxt][0]
+    windows.append((char_start, text[char_start:]))
     return windows
 
 
@@ -262,6 +341,14 @@ class NerRecognizer:
     ``case_recheck`` re-runs lines holding all-caps words or lowercase names
     with the letter case repaired (see ``_recheck_letter_case``); it costs
     one short extra model call per such line.
+
+    Every text sent to the model — the note, and each re-checked line — is
+    first cut into overlapping windows that fit the model's token limit (see
+    ``_windows``), because the pipeline silently drops whatever lies past
+    it. ``token_spans`` (char spans of a text's tokens) and ``max_tokens``
+    (content tokens per window) default to the pipeline's own fast tokenizer
+    and model limits; a pipeline without a fast tokenizer gets a one token
+    per UTF-8 byte count, which never under-counts.
     """
 
     name: ClassVar[str] = "ner"
@@ -275,6 +362,8 @@ class NerRecognizer:
         label_map: dict[str, EntityType] | None = None,
         confidence_cap: float = 0.95,
         case_recheck: bool = True,
+        token_spans: TokenSpans | None = None,
+        max_tokens: int | None = None,
     ) -> None:
         self.backend = NerBackend(backend)
         self._pipeline = pipeline if pipeline is not None else _LOADERS[self.backend](model)
@@ -285,14 +374,46 @@ class NerRecognizer:
         self.label_map = label_map
         self.confidence_cap = confidence_cap
         self.case_recheck = case_recheck
+        if token_spans is None:
+            tokenizer = getattr(self._pipeline, "tokenizer", None)
+            fast = getattr(tokenizer, "is_fast", False) is True
+            token_spans = _tokenizer_spans(tokenizer) if fast else _byte_spans
+        self._token_spans = token_spans
+        self.max_tokens = max_tokens if max_tokens is not None else _window_budget(self._pipeline)
+        if self.max_tokens < 1:
+            raise ValueError(f"max_tokens must be positive, got {self.max_tokens}")
+
+    def _classify(self, text: str) -> list[dict[str, Any]]:
+        """The pipeline's groups for all of ``text``, offsets relative to ``text``.
+
+        Text that may exceed the window budget is cut into token windows; the
+        same group found twice in an overlap is returned once. Partial finds
+        of one identifier at a window edge are joined later, with the
+        overlapping-span union in ``analyze``.
+        """
+        # no tokenizer counts more tokens than UTF-8 bytes, so short text is
+        # one window without being tokenized here
+        if len(text.encode()) <= self.max_tokens:
+            return list(self._pipeline(text))
+        windows = _windows(text, self._token_spans(text), self.max_tokens)
+        if len(windows) == 1:
+            return list(self._pipeline(text))
+        items: list[dict[str, Any]] = []
+        found: set[tuple[Any, int, int]] = set()
+        for offset, window in windows:
+            for item in self._pipeline(window):
+                start, end = offset + int(item["start"]), offset + int(item["end"])
+                key = (item.get("entity_group"), start, end)
+                if key not in found:
+                    found.add(key)
+                    items.append({**item, "start": start, "end": end})
+        return items
 
     def analyze(self, text: str) -> list[Entity]:
         raw: list[tuple[EntityType, int, int, float]] = []
         seen: set[tuple[EntityType, int, int]] = set()
         line_cache: dict[tuple[int, int], list[tuple[EntityType, int, int, float]]] = {}
-        for chunk_offset, window in _chunks(text):
-            self._analyze_window(text, window, chunk_offset, raw, seen, line_cache)
-
+        self._first_pass(text, raw, seen, line_cache)
         self._recheck_line_starts(text, raw, seen, line_cache)
         if self.case_recheck:
             self._recheck_letter_case(text, raw, seen)
@@ -349,21 +470,18 @@ class NerRecognizer:
             for etype, start, end, score in merged
         ]
 
-    def _analyze_window(
+    def _first_pass(
         self,
         text: str,
-        window: str,
-        chunk_offset: int,
         raw: list[tuple[EntityType, int, int, float]],
         seen: set[tuple[EntityType, int, int]],
         line_cache: dict[tuple[int, int], list[tuple[EntityType, int, int, float]]],
     ) -> None:
-        for item in self._pipeline(window):
+        for item in self._classify(text):
             entity_type = self.label_map.get(item.get("entity_group", ""))
             if entity_type is None:
                 continue
-            start = chunk_offset + int(item["start"])
-            end = chunk_offset + int(item["end"])
+            start, end = int(item["start"]), int(item["end"])
             score = float(item["score"])
             # The pipeline can aggregate one label run across a paragraph
             # break ("name@example.org.\n\nNext Name"); no identifier spans a
@@ -464,7 +582,7 @@ class NerRecognizer:
                     changed.append((fix_from + word.start(), fix_from + word.end()))
             if not changed:
                 continue
-            for item in self._pipeline("".join(chars)):
+            for item in self._classify("".join(chars)):
                 entity_type = self.label_map.get(item.get("entity_group", ""))
                 if entity_type is None:
                     continue
@@ -511,7 +629,7 @@ class NerRecognizer:
         key = (line_start, line_end)
         if key not in line_cache:
             found: list[tuple[EntityType, int, int, float]] = []
-            for item in self._pipeline(text[line_start:line_end]):
+            for item in self._classify(text[line_start:line_end]):
                 entity_type = self.label_map.get(item.get("entity_group", ""))
                 if entity_type is None:
                     continue

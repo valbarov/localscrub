@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from localscrub.analyzer import scrub
@@ -6,6 +8,9 @@ from localscrub.recognizers import NerBackend, NerRecognizer, default_recognizer
 from localscrub.recognizers.ner import (
     I2B2_LABEL_MAP,
     OPENMED_LABEL_MAP,
+    _byte_spans,
+    _window_budget,
+    _windows,
     label_map_for,
     onnx_cache_dir,
 )
@@ -384,3 +389,171 @@ def test_letter_case_recheck_can_be_switched_off():
     [entity] = NerRecognizer(pipeline=pipe, case_recheck=False).analyze(text)
     assert entity.text == "KIJOWSKI"
     assert pipe.calls == [text]
+
+
+# --- token windows: the real pipeline silently drops input past the model limit ---
+
+
+def fake_spans(text):
+    """Fake subword tokenizer: words cut into 3-character pieces, punctuation alone."""
+    return [m.span() for m in re.finditer(r"\w{1,3}|[^\w\s]", text)]
+
+
+class TruncatingPipeline:
+    """Labels known names, but like the real pipeline sees only the first
+    ``limit`` tokens of its input; a name cut by that edge comes back
+    clipped, the way a model labels the half of a name it saw."""
+
+    def __init__(self, names, limit, group="PATIENT"):
+        self.names = names
+        self.limit = limit
+        self.group = group
+        self.calls = []
+
+    def __call__(self, text):
+        self.calls.append(text)
+        spans = fake_spans(text)
+        visible = spans[self.limit - 1][1] if len(spans) > self.limit else len(text)
+        found = []
+        for name in self.names:
+            for match in re.finditer(re.escape(name), text):
+                if match.start() < visible:
+                    found.append(item(self.group, match.start(), min(match.end(), visible)))
+        return found
+
+    def longest_input(self):
+        return max(len(fake_spans(text)) for text in self.calls)
+
+
+DENSE = "Na=139;K=4.1;Cl=101;HCO3=24;BUN=18;Cr=0.9;Glu=104;" * 12  # ~400 fake tokens
+
+
+def windowed(pipe, max_tokens=60, **kwargs):
+    return NerRecognizer(pipeline=pipe, token_spans=fake_spans, max_tokens=max_tokens, **kwargs)
+
+
+def test_fake_pipeline_truncates_like_the_real_one():
+    # the bug being fixed: one call on dense text never sees its end
+    text = DENSE + " Reviewed with Alma Quimby today."
+    pipe = TruncatingPipeline(["Alma Quimby"], limit=80)
+    assert windowed(pipe, max_tokens=10**9).analyze(text) == []
+
+
+def test_name_at_the_end_of_dense_text_is_found():
+    text = DENSE + " Reviewed with Alma Quimby today."
+    pipe = TruncatingPipeline(["Alma Quimby"], limit=80)
+    [entity] = windowed(pipe).analyze(text)
+    assert entity.text == "Alma Quimby"
+    assert text[entity.start : entity.end] == "Alma Quimby"
+    assert len(pipe.calls) > 1
+    assert pipe.longest_input() <= 60  # no window is ever truncated
+
+
+@pytest.mark.parametrize("pad", range(40, 64))
+def test_name_across_a_window_edge_is_found_once_and_whole(pad):
+    text = "ab " * pad + "Alma Quimby " + "ab " * 120
+    start = text.index("Alma Quimby")
+    pipe = TruncatingPipeline(["Alma Quimby"], limit=80)
+    entities = windowed(pipe).analyze(text)
+    assert [(e.text, e.start, e.end) for e in entities] == [("Alma Quimby", start, start + 11)]
+
+
+def test_some_pad_really_cuts_the_name_at_a_window_edge():
+    # guards the parametrized test above: the name must straddle a cut
+    cuts = set()
+    for pad in range(40, 64):
+        text = "ab " * pad + "Alma Quimby " + "ab " * 120
+        start = text.index("Alma Quimby")
+        first_offset, first_window = _windows(text, fake_spans(text), 60)[0]
+        cuts.add(first_offset + len(first_window) < start + len("Alma Quimby"))
+    assert cuts == {True, False}
+
+
+def test_long_unbroken_token_is_covered():
+    blob = "Zx9Kq7" * 100  # 600 characters, no space: 200 fake tokens
+    text = f"Pt Alma Quimby, key {blob} signed by Rex Ames."
+    pipe = TruncatingPipeline(["Alma Quimby", "Rex Ames"], limit=80)
+    entities = windowed(pipe).analyze(text)
+    assert [e.text for e in entities] == ["Alma Quimby", "Rex Ames"]
+    assert all(text[e.start : e.end] == e.text for e in entities)
+    assert pipe.longest_input() <= 60
+
+
+def test_windows_cover_every_character_within_the_budget():
+    text = "Zx9Kq7" * 100 + " " + DENSE
+    spans = fake_spans(text)
+    windows = _windows(text, spans, 60)
+    assert windows[0][0] == 0
+    assert windows[-1][0] + len(windows[-1][1]) == len(text)
+    for (offset, window), (next_offset, _) in zip(windows, windows[1:], strict=False):
+        assert next_offset < offset + len(window)  # overlap, no gap
+        assert text[offset : offset + len(window)] == window
+    assert max(len(fake_spans(window)) for _, window in windows) <= 60
+
+
+def test_short_text_is_one_window_and_one_call():
+    text = "Reviewed with Alma Quimby today at 4050 Mossbank Blvd."  # 54 bytes
+    pipe = TruncatingPipeline(["Alma Quimby"], limit=80)
+    [entity] = windowed(pipe).analyze(text)
+    assert entity.text == "Alma Quimby"
+    assert pipe.calls == [text]
+    # over the budget in bytes but not in tokens: tokenized once, still one call
+    text = "Reviewed with Alma Quimby today, " + "ab " * 30
+    pipe = TruncatingPipeline(["Alma Quimby"], limit=80)
+    [entity] = windowed(pipe, max_tokens=60).analyze(text)
+    assert pipe.calls == [text]
+
+
+def test_dense_line_letter_case_recheck_is_windowed():
+    # the re-checks run the pipeline on whole lines, which can be dense too
+    text = "History: " + DENSE + " TIMMY KIJOWSKI has had pain."
+    pipe = TruncatingPipeline(["Timmy Kijowski"], limit=80)
+    [entity] = windowed(pipe).analyze(text)
+    assert entity.text == "TIMMY KIJOWSKI"
+    assert pipe.longest_input() <= 60
+
+
+class FakeTokenizer:
+    is_fast = True
+
+    def __init__(self, model_max_length):
+        self.model_max_length = model_max_length
+
+    def num_special_tokens_to_add(self):
+        return 2
+
+    def __call__(self, text, **kwargs):
+        assert kwargs["return_offsets_mapping"] and not kwargs["add_special_tokens"]
+        return {"offset_mapping": fake_spans(text)}
+
+
+def test_window_budget_read_from_the_pipelines_tokenizer_and_model():
+    class Config:
+        max_position_embeddings = 514  # RoBERTa: 512 usable positions
+
+    class Model:
+        config = Config()
+
+    pipe = TruncatingPipeline(["Alma Quimby"], limit=80)
+    pipe.tokenizer = FakeTokenizer(model_max_length=96)
+    assert _window_budget(pipe) == 96 - 2 - 16
+    pipe.model = Model()
+    pipe.tokenizer = FakeTokenizer(model_max_length=int(1e30))  # "no limit" placeholder
+    assert _window_budget(pipe) == 512 - 2 - 16
+    assert _window_budget(FakePipeline([])) == 512 - 2 - 16
+
+
+def test_pipeline_tokenizer_drives_the_windows():
+    text = DENSE + " Reviewed with Alma Quimby today."
+    pipe = TruncatingPipeline(["Alma Quimby"], limit=80)
+    pipe.tokenizer = FakeTokenizer(model_max_length=80)
+    [entity] = NerRecognizer(pipeline=pipe).analyze(text)
+    assert entity.text == "Alma Quimby"
+    assert pipe.longest_input() <= 80 - 2 - 16
+
+
+def test_no_tokenizer_falls_back_to_counting_bytes():
+    assert len(_byte_spans("ab")) == 2
+    assert len(_byte_spans("é")) == 2  # never fewer "tokens" than a byte-level BPE
+    with pytest.raises(ValueError):
+        NerRecognizer(pipeline=FakePipeline([]), max_tokens=0)
