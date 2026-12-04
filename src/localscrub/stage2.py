@@ -113,10 +113,14 @@ def _parse_reply(reply: str) -> list[object]:
     independently verified against the source text — so parse the longest
     well-formed prefix rather than discarding the note. A reply with no
     parseable prefix is still an error.
+
+    The reply quotes the note, so error messages state only the failure
+    kind, the reply length, and the JSON error position; the raw reply
+    rides on ``OllamaError.reply`` (sensitive, never in the message).
     """
     try:
         data = json.loads(reply)
-    except ValueError:
+    except json.JSONDecodeError as exc:
         closers = [m.end() for m in re.finditer(r"\}", reply)]
         for end in reversed(closers[-64:]):
             try:
@@ -125,13 +129,25 @@ def _parse_reply(reply: str) -> list[object]:
                 continue
             break
         else:
-            raise OllamaError(f"stage-2 reply is not schema-shaped: {reply[:200]!r}") from None
-    try:
-        items = data["entities"]
-    except (KeyError, TypeError) as exc:
-        raise OllamaError(f"stage-2 reply has no entity list: {reply[:200]!r}") from exc
+            # from None: a chained JSONDecodeError would carry the reply in .doc
+            raise OllamaError(
+                f"stage-2 reply is not schema-shaped: {exc.msg} (char {exc.pos} of "
+                f"{len(reply)}), no parseable prefix",
+                reply=reply,
+            ) from None
+    if not isinstance(data, dict) or "entities" not in data:
+        # never name the keys: the model may have put note text in them
+        shape = f"{len(data)} keys" if isinstance(data, dict) else f"JSON {type(data).__name__}"
+        raise OllamaError(
+            f"stage-2 reply has no entity list: {shape}, {len(reply)} chars", reply=reply
+        )
+    items = data["entities"]
     if not isinstance(items, list):
-        raise OllamaError(f"stage-2 reply has no entity list: {reply[:200]!r}")
+        raise OllamaError(
+            f"stage-2 reply has no entity list: 'entities' is JSON {type(items).__name__}, "
+            f"{len(reply)} chars",
+            reply=reply,
+        )
     return items
 
 

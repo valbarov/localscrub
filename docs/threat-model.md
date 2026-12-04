@@ -88,7 +88,15 @@ is the product; the **JSON report contains the original matched text** (it
 must, for human review) — treat it with the same controls as the source
 document; the **audit log contains offsets, types, and confidences only, no
 text** — safe to ship to a SIEM. Placeholders are numbered per type and
-carry no content.
+carry no content. Error and warning messages (stderr, `RuntimeWarning`s
+from `localscrub eval`, `str`/`repr` of `OllamaError`) state only the
+failure kind, lengths, positions, status codes, and model name — never note
+text, model replies, or Ollama response bodies, which can quote the note.
+The raw reply that failed to parse is kept on `OllamaError.reply` for
+debugging; it may hold PHI, and localscrub never prints or logs it. Crash
+tracebacks do not show local variables. Your own code can still leak:
+don't log `ScrubResult`, `Entity`, or `Escalation` objects, whose `repr`
+includes the matched text.
 
 **Regression as a threat.** A recognizer "improvement" that silently drops
 recall is a privacy incident with a delay. Hence per-type CI floors and the

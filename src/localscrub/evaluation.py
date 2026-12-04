@@ -276,6 +276,8 @@ def evaluate(
                 except OllamaError as exc:
                     if attempt == 2:
                         llm_failures += 1
+                        # str(OllamaError) holds no note text (see llm.py);
+                        # never add exc.reply here
                         warnings.warn(
                             f"stage 2 failed on note {index} after retry; scored without it: {exc}",
                             RuntimeWarning,

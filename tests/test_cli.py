@@ -1,5 +1,6 @@
 import json
 
+import pytest
 from typer.testing import CliRunner
 
 from localscrub.cli import app
@@ -139,3 +140,50 @@ def test_eval_empty_corpus_exit_1(tmp_path):
     corpus.write_text("", encoding="utf-8")
     result = runner.invoke(app, ["eval", str(corpus)])
     assert result.exit_code == 1
+
+
+MARKER = "Zelda Quimbleton 1947-03-09"  # made up; must never show on failure
+
+
+def _malformed_llm(monkeypatch):
+    from localscrub.llm import OllamaClient
+
+    def generate(self, prompt, **kwargs):
+        # a broken reply that quotes the note, as a real model's would
+        return f'{{"entities": [{{"type": "NAME", "text": "{MARKER}'
+
+    monkeypatch.setattr(OllamaClient, "generate", generate)
+
+
+def test_scrub_llm_failure_prints_no_note_text(monkeypatch, tmp_path):
+    _malformed_llm(monkeypatch)
+    report = tmp_path / "report.json"
+    audit = tmp_path / "audit.jsonl"
+    result = runner.invoke(
+        app,
+        ["scrub", "--llm", "--report", str(report), "--audit", str(audit)],
+        input=f"Pt {MARKER} seen today.",
+    )
+    assert result.exit_code == 1
+    assert "stage-2 reply is not schema-shaped" in result.stderr
+    for shown in (result.output, result.stdout, result.stderr):
+        assert MARKER not in shown
+        assert "Quimbleton" not in shown
+    assert not report.exists() and not audit.exists()
+
+
+def test_eval_llm_failure_prints_no_note_text(monkeypatch, tmp_path):
+    _malformed_llm(monkeypatch)
+    corpus = tmp_path / "corpus.jsonl"
+    text = f"Pt {MARKER} seen today."
+    corpus.write_text(
+        json.dumps({"id": "z", "note_type": "test", "text": text, "entities": []}) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.warns(RuntimeWarning, match="scored without it") as record:
+        result = runner.invoke(app, ["eval", str(corpus), "--llm"])
+    assert result.exit_code == 0
+    assert all(MARKER not in str(w.message) for w in record)
+    for shown in (result.output, result.stdout, result.stderr):
+        assert MARKER not in shown
+        assert "Quimbleton" not in shown
