@@ -1,12 +1,13 @@
+import hashlib
 import json
 import re
 
 import pytest
 
-from localscrub.analyzer import ScrubResult, apply_stage2, scrub
+from localscrub.analyzer import Escalation, ScrubResult, apply_stage2, scrub
 from localscrub.entities import Entity, EntityType, Stage
 from localscrub.evaluation import evaluate
-from localscrub.llm import OllamaError
+from localscrub.llm import GenerationInfo, OllamaError
 from localscrub.redact import apply_redactions
 from localscrub.stage2 import STAGE2_TYPES, ExtractionStats, LlmExtractor
 
@@ -239,7 +240,9 @@ def test_matching_50kb_note_with_50_snippets_is_fast():
     entities, stats = found(note, *snippets)
     elapsed = time.perf_counter() - start
     assert elapsed < 2.0  # about 0.1 s on a laptop; loose bound for slow CI
-    assert stats.unmatched == 10
+    # the note takes several windows; the fake gives every window the same reply
+    assert stats.windows > 1
+    assert stats.unmatched == 10 * stats.windows
     assert {e.text for e in entities} <= {n.upper() for n in names}
     assert len({e.text for e in entities}) == 40
 
@@ -639,3 +642,305 @@ def test_is_loopback_host_decides_from_the_text_alone(host, loopback):
     from localscrub.llm import is_loopback_host
 
     assert is_loopback_host(host) is loopback
+
+
+# --- long notes in windows (ADR 0002 amendment) ------------------------------
+
+# sha256 of the prompts the single-call extractor sent before windows existed
+# (captured from the code at a14438c); published results depend on them
+SINGLE_CALL_PROMPTS = {
+    NOTE: "8b851a0e097d3d5bc53cdadafab145150b8371e5f84261c7370519cd7fc27860",
+    "Reach me at 555-0142 sometime.": (
+        "b1089ab85b552a4119fb5748b53cd0b0f1f1a0a69c6356174f57aecfa00d8c8d"
+    ),
+}
+WIDTH = 60  # characters per made-up note line, before the line break
+
+
+def line(i, body="vitals stable, plan unchanged, follow up in clinic"):
+    """Line ``i`` of a made-up note: a unique label, then ``body``, padded to WIDTH."""
+    return f"L{i:04d} {body}".ljust(WIDTH)[:WIDTH]
+
+
+def note_of(rows, eol="\n"):
+    return "".join(f"{row}{eol}" for row in rows)
+
+
+def rows_of(count):
+    return [line(i) for i in range(count)]
+
+
+def document_of(prompt):
+    _, sep, document = prompt.partition("\nDocument:\n")
+    assert sep and document.endswith("\n")
+    return document[:-1]
+
+
+class WindowFake:
+    """Answers each window from its document; can report server counts like Ollama."""
+
+    def __init__(self, answer=None, info=None):
+        self.answer = answer or (lambda document: [])
+        self.info = info
+        self.prompts = []
+        self.kwargs = []
+        self.last_info = None
+
+    def generate(self, prompt, **kwargs):
+        self.prompts.append(prompt)
+        self.kwargs.append(kwargs)
+        document = document_of(prompt)
+        self.last_info = self.info(document) if self.info else None
+        return reply_with(*self.answer(document))
+
+    def documents(self):
+        return [document_of(p) for p in self.prompts]
+
+
+def spans_of(note, documents):
+    """(start, end) of each window in ``note``; the line labels make each one unique."""
+    spans = []
+    for document in documents:
+        start = note.index(document)
+        assert note.find(document, start + 1) == -1
+        spans.append((start, start + len(document)))
+    return spans
+
+
+def assert_covers(note, spans):
+    covered = set()
+    for start, end in spans:
+        covered.update(range(start, end))
+    assert covered == set(range(len(note)))
+
+
+@pytest.mark.parametrize("text", list(SINGLE_CALL_PROMPTS))
+def test_short_note_is_one_call_with_the_unchanged_prompt(text):
+    result = scrub(text)
+    client = WindowFake()
+    extractor = LlmExtractor(client)
+    extractor.extract(result.text, result.escalations)
+    [prompt] = client.prompts
+    assert hashlib.sha256(prompt.encode()).hexdigest() == SINGLE_CALL_PROMPTS[text]
+    [kwargs] = client.kwargs
+    assert kwargs.pop("schema")
+    assert kwargs == {"seed": 0, "temperature": 0.0, "num_ctx": 8192, "num_predict": 4096}
+    assert extractor.last_stats == ExtractionStats(0, 0, 0, 0, windows=1, calls=1)
+
+
+def test_single_window_threshold_in_characters():
+    extractor = LlmExtractor(WindowFake())
+    assert extractor.window_chars == 6492
+    text = ("word " * 2000)[: extractor.window_chars]
+    extractor.extract(text)
+    assert len(extractor.client.prompts) == 1
+    extractor.client = WindowFake()
+    extractor.extract(text + "s")
+    assert len(extractor.client.prompts) == 2
+    # a flagged span's prompt line counts against the same budget
+    extractor.client = WindowFake()
+    extractor.extract(text, [Escalation(0, 4, "word", "low_confidence", ())])
+    assert len(extractor.client.prompts) == 2
+    # a smaller chars_per_token is more cautious
+    assert LlmExtractor(WindowFake(), chars_per_token=1.5).window_chars < 6492
+
+
+def test_long_note_windows_cover_every_character():
+    note = note_of(rows_of(400))  # 24,400 characters
+    client = WindowFake()
+    extractor = LlmExtractor(client)
+    extractor.extract(note)
+    documents = client.documents()
+    assert len(documents) > 3
+    spans = spans_of(note, documents)
+    assert_covers(note, spans)
+    for (s1, e1), (s2, e2) in zip(spans, spans[1:], strict=False):
+        assert s1 < s2 < e1 < e2  # in order, and overlapping
+        assert note[e1 - 1] == "\n" and note[s2 - 1] == "\n"  # cut at line breaks
+    assert all(len(d) <= extractor.window_chars for d in documents)
+    stats = extractor.last_stats
+    assert stats.windows == stats.calls == len(documents)
+
+
+def test_identifier_across_a_window_boundary_is_found_once():
+    rows = rows_of(200)
+    probe = WindowFake()
+    LlmExtractor(probe).extract(note_of(rows))
+    first_end = spans_of(note_of(rows), probe.documents())[0][1]
+    k = first_end // (WIDTH + 1) - 1  # the last line of window 1
+    # same line lengths, so the cuts stay where they were
+    rows[k] = f"L{k:04d} lives at".ljust(WIDTH - len("12 Alder St")) + "12 Alder St"
+    rows[k + 1] = f"Cedar Vale, L{k + 1:04d}".ljust(WIDTH)
+    note = note_of(rows)
+
+    def answer(document):
+        if "12 Alder St\nCedar Vale" in document:
+            return [("GEO_SUBDIVISION", "12 Alder St Cedar Vale")]
+        return [("GEO_SUBDIVISION", "12 Alder St")] if "12 Alder St" in document else []
+
+    client = WindowFake(answer)
+    entities = LlmExtractor(client).extract(note)
+    first, second = client.documents()[:2]
+    assert first.endswith("12 Alder St\n") and "Cedar Vale" not in first
+    assert "12 Alder St\nCedar Vale" in second
+    [entity] = entities
+    assert (entity.start, entity.text) == (note.index("12 Alder"), "12 Alder St\nCedar Vale")
+
+
+def test_snippet_from_one_window_redacts_its_occurrence_in_another():
+    rows = rows_of(400)
+    rows[2] = line(2, "seen with Zorvak Pellam today")
+    rows[390] = line(390, "Zorvak Pellam called back")
+    note = note_of(rows)
+    client = WindowFake(lambda d: [("NAME", "Zorvak Pellam")] if "L0000" in d else [])
+    extractor = LlmExtractor(client)
+    entities = extractor.extract(note)
+    documents = client.documents()
+    assert len(documents) >= 3
+    assert rows[390] in documents[-1] and rows[390] not in documents[0]
+    assert [e.start for e in entities] == [note.index("Zorvak"), note.rindex("Zorvak")]
+    assert extractor.last_stats.items == extractor.last_stats.located == 1
+
+
+def test_escalations_go_to_the_windows_that_hold_them():
+    note = note_of(rows_of(300))
+    hints = []
+    for i in range(3, 300, 7):  # each spans a line break, like a wrapped name
+        start = i * (WIDTH + 1) + 50
+        hints.append(Escalation(start, start + 20, note[start : start + 20], "low_confidence", ()))
+    client = WindowFake()
+    LlmExtractor(client).extract(note, hints)
+    spans = spans_of(note, client.documents())
+    assert len(spans) > 2
+    for (s, e), prompt in zip(spans, client.prompts, strict=True):
+        listed = [h for h in hints if f"(chars {h.start - s}-{h.end - s}, " in prompt]
+        assert listed == [h for h in hints if s <= h.start and h.end <= e]
+        for h in listed:  # window-relative offsets point at the flagged text
+            assert note[s:e][h.start - s : h.end - s] == h.text
+    # no cut falls inside a flagged span, so each is seen whole somewhere
+    for _, end in spans[:-1]:
+        assert not any(h.start < end < h.end for h in hints)
+
+
+def test_cut_reply_is_redone_in_smaller_windows():
+    rows = rows_of(100)  # 6,100 characters: one window by the budget
+    rows[5] = line(5, "seen by Otto Fenwick")
+    rows[95] = line(95, "Alma Quimby signed")
+    note = note_of(rows)
+
+    def answer(document):
+        if document == note:  # the cut reply; it must not be used
+            return [("OTHER_UNIQUE_ID", "plan unchanged")]
+        return [("NAME", n) for n in ("Otto Fenwick", "Alma Quimby") if n in document]
+
+    def info(document):
+        if document == note:
+            return GenerationInfo(done_reason="length", prompt_eval_count=3100, eval_count=4096)
+        # a prompt that uses all the room beside the reply reserve still fits
+        return GenerationInfo(done_reason="stop", prompt_eval_count=4096, eval_count=40)
+
+    client = WindowFake(answer, info)
+    extractor = LlmExtractor(client)
+    entities = extractor.extract(note)
+    assert [e.text for e in entities] == ["Otto Fenwick", "Alma Quimby"]
+    documents = client.documents()
+    assert documents[0] == note
+    assert_covers(note, spans_of(note, documents[1:]))
+    stats = extractor.last_stats
+    assert stats.windows == len(documents) - 1 >= 2
+    assert stats.calls == len(documents)
+
+
+@pytest.mark.parametrize(
+    ("report", "expected"),
+    [
+        (GenerationInfo(done_reason="stop", prompt_eval_count=8192), "prompt took 8192 tokens"),
+        (GenerationInfo(done_reason="length"), "reply stopped at the token limit"),
+    ],
+    ids=["prompt-cut", "reply-cut"],
+)
+def test_window_that_never_fits_fails_closed_without_note_text(report, expected):
+    rows = rows_of(30)
+    for i in (3, 14, 27):
+        rows[i] = line(i, MARKER)
+    client = WindowFake(lambda d: [("NAME", MARKER)], info=lambda d: report)
+    extractor = LlmExtractor(client)
+    with pytest.raises(OllamaError, match=expected) as info:
+        extractor.extract(note_of(rows))
+    assert_no_marker(info.value)
+    assert "after 2 splits (max_splits 2)" in str(info.value)
+    assert re.search(r"on a \d+-character window", str(info.value))
+    assert len(client.prompts) == 3  # the note, then half of it, then a quarter
+    assert extractor.last_stats is None
+
+
+def test_stats_sum_over_windows():
+    note = note_of(rows_of(300))
+
+    def answer(document):
+        label = re.search(r"L\d{4}", document).group()  # differs per window
+        return [("OTHER_UNIQUE_ID", label), ("NAME", "Nobody Atall"), ("BANANA", "x")]
+
+    client = WindowFake(answer)
+    extractor = LlmExtractor(client)
+    extractor.extract(note)
+    n = len(client.prompts)
+    assert n > 1
+    assert extractor.last_stats == ExtractionStats(3 * n, n, n, n, windows=n, calls=n)
+
+
+def test_window_offsets_exact_with_crlf_and_unicode():
+    bodies = ["Straße İzmir ßß café", "José Peña 😀 naïve", "plan unchanged, ölçü"]
+    rows = [line(i, bodies[i % 3]) for i in range(300)]
+    rows[4] = line(4, "seen by Jürgen Weiß")
+    rows[280] = line(280, "JÜRGEN WEISS called")
+    note = note_of(rows, eol="\r\n")
+    client = WindowFake(lambda d: [("NAME", "Jürgen Weiß")] if "L0004" in d else [])
+    entities = LlmExtractor(client).extract(note)
+    assert [(e.start, e.text) for e in entities] == [
+        (note.index("Jürgen"), "Jürgen Weiß"),
+        (note.index("JÜRGEN"), "JÜRGEN WEISS"),
+    ]
+    for e in entities:
+        assert note[e.start : e.end] == e.text
+    spans = spans_of(note, client.documents())
+    assert len(spans) > 1
+    assert_covers(note, spans)
+    for start, end in spans:  # no window starts or ends between CR and LF
+        assert note[start - 1 : start + 1] != "\r\n" or start == 0
+        assert note[end - 1 : end + 1] != "\r\n"
+
+
+def test_too_small_context_is_a_numbers_only_error():
+    with pytest.raises(OllamaError, match="num_ctx 4096 leaves 0 characters") as info:
+        LlmExtractor(WindowFake(), num_ctx=4096).extract(MARKED_NOTE)
+    assert_no_marker(info.value)
+
+
+def test_ollama_client_exposes_counts_and_stop_reason(monkeypatch):
+    body = {
+        "response": "{}",
+        "done": True,
+        "done_reason": "length",
+        "prompt_eval_count": 812,
+        "eval_count": 4096,
+    }
+    client = _client_with(monkeypatch, json.dumps(body).encode())
+    assert client.last_info is None
+    assert client.generate("made-up prompt") == "{}"
+    assert client.last_info == GenerationInfo("length", 812, 4096)
+
+
+def test_ollama_client_ignores_odd_report_types(monkeypatch):
+    body = {"response": "{}", "done_reason": 7, "prompt_eval_count": True, "eval_count": "9"}
+    client = _client_with(monkeypatch, json.dumps(body).encode())
+    client.generate("made-up prompt")
+    assert client.last_info == GenerationInfo(None, None, None)
+
+
+def test_ollama_client_clears_report_when_a_request_fails(monkeypatch):
+    client = _client_with(monkeypatch, OSError("connection refused"))
+    client.last_info = GenerationInfo("stop", 10, 2)
+    with pytest.raises(OllamaError):
+        client.generate("made-up prompt")
+    assert client.last_info is None

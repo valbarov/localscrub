@@ -12,9 +12,33 @@ import json
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 
 DEFAULT_MODEL = "qwen3:14b"
 DEFAULT_HOST = "http://localhost:11434"
+
+
+@dataclass(frozen=True)
+class GenerationInfo:
+    """What the server reported about one completion: counts and a reason, no text.
+
+    Fields are None when the response did not carry them (or carried
+    something of the wrong type). ``done_reason`` is ``"length"`` when the
+    reply stopped at ``num_predict`` (or the context limit) instead of
+    ending on its own. ``prompt_eval_count`` is the number of prompt tokens
+    the server evaluated; Ollama cuts a prompt longer than ``num_ctx``
+    without an error, so a count near ``num_ctx`` is the only sign of it.
+    With a reused prompt cache the count can be lower than the prompt, so
+    it is a check, never proof that nothing was cut.
+    """
+
+    done_reason: str | None = None
+    prompt_eval_count: int | None = None
+    eval_count: int | None = None
+
+
+def _count(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def is_loopback_host(host: str) -> bool:
@@ -69,6 +93,9 @@ class OllamaClient:
         self.model = model
         self.host = host.rstrip("/")
         self.timeout = timeout
+        #: what the server reported about the last successful :meth:`generate`
+        #: call (None before the first one, and while a call runs or after it failed)
+        self.last_info: GenerationInfo | None = None
 
     def generate(
         self,
@@ -81,7 +108,13 @@ class OllamaClient:
         num_ctx: int | None = None,
         num_predict: int | None = None,
     ) -> str:
-        """Return the model's completion; ``schema`` forces JSON output."""
+        """Return the model's completion; ``schema`` forces JSON output.
+
+        The completion stays a plain ``str`` (so other backends and test
+        fakes need only this shape); the server's counts and stop reason for
+        it are on :attr:`last_info`.
+        """
+        self.last_info = None
         payload: dict[str, object] = {
             "model": self.model,
             "prompt": prompt,
@@ -138,4 +171,10 @@ class OllamaClient:
         if not isinstance(reply, str):
             # key names are the server's schema, never values from the note
             raise OllamaError(f"unexpected Ollama response shape: keys {sorted(data)[:8]}")
+        reason = data.get("done_reason")
+        self.last_info = GenerationInfo(
+            done_reason=reason if isinstance(reason, str) else None,
+            prompt_eval_count=_count(data.get("prompt_eval_count")),
+            eval_count=_count(data.get("eval_count")),
+        )
         return reply

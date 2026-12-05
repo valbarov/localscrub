@@ -103,6 +103,14 @@ Street"), and adjudicates every span stage 1 escalated. Detections merge
 additively — a model can never overrule or un-redact a rule hit
 ([ADR 0002](decisions/0002-stage2-llm-interface.md)).
 
+A note up to about 6,500 characters (less about 60 per span stage 1
+escalated) is one model call. A longer note is read in overlapping windows,
+one call each, so it costs more time: `stage 2: note split into 3 windows`
+on stderr tells you when that happened. No part of a note is skipped
+silently: if Ollama reports that a window's prompt or reply did not fit,
+that window is read again in smaller pieces, and if it still does not fit,
+the run fails with exit code 1.
+
 Every stage-2 prompt contains the note text. `--ollama-host` can point at
 another machine (a GPU box on your LAN), but then the note text travels over
 the network to it, in clear text over `http://`. localscrub prints a warning

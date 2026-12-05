@@ -69,6 +69,14 @@ ships, will carry the same warning in bold: it is explicitly **not** local.
   unredacts it.
 - **Snippets are verified.** Stage 2 returns verbatim substrings, not
   offsets; anything that doesn't literally occur in the document is dropped.
+- **No silent truncation.** Ollama cuts a prompt longer than its context
+  window without an error. Stage 2 therefore sends a long note in
+  overlapping windows sized well inside `num_ctx` (with no tokenizer, from
+  a pessimistic 2 characters per token). If the server still reports a
+  prompt over the budget or a reply cut at the token limit, the window is
+  read again in smaller pieces, and if that fails too, stage 2 raises an
+  error instead of passing on a partly read note. A backend that reports
+  no token counts relies on the character budget alone.
 - **Regression floors.** CI fails if any structured identifier type drops
   below 0.95 precision/recall (`tests/test_evaluation.py`).
 

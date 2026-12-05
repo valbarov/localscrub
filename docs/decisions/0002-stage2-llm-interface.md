@@ -2,7 +2,7 @@
 
 - **Status:** accepted (amended 2026-08-16: containment supersedes;
   amended 2026-12-04: partial overlap merges; amended 2026-12-04: tolerant
-  snippet matching)
+  snippet matching; amended 2026-12-04: long notes in windows)
 - **Date:** 2026-07-28
 
 ## Context
@@ -75,6 +75,48 @@ now counted on `LlmExtractor.last_stats` (counts only, no text) and shown
 by `localscrub scrub --llm` on stderr. Matching only decides which extra
 spans stage 2 adds, so the merge still never redacts less.
 
+**Amendment (2026-12-04) — long notes in windows.** The whole note went
+into one prompt, and nothing compared its length with `num_ctx`. Ollama
+does not reject a prompt longer than `num_ctx`: it cuts it to fit and
+only logs "truncating input prompt" on the server. As far as we know from
+the runner source (not tested against a server), it keeps the first
+`num_keep` tokens and the end of the prompt, so the part dropped is the
+instructions and the start of the note. The response has no field that
+says so, only a `prompt_eval_count` near `num_ctx` (lower when a prompt
+cache is reused). The fix below does not depend on which part is dropped
+or on that count. A reply that reaches `num_predict` ends
+with `done_reason: "length"`, and the salvage parser then used the part
+before the cut. Either way some of the note got no stage-2 pass and the
+user was not told. Now `LlmExtractor` plans windows from a character
+budget, since no tokenizer for the served model is available offline:
+`tokens = num_ctx - num_predict - 64 - ceil(prompt overhead / chars_per_token)`,
+`chars = floor(tokens * chars_per_token)`, with `chars_per_token = 2.0` by
+default (pessimistic: English clinical prose is near 4) and the full
+`num_predict` kept as the reply reserve, so a prompt that fits never makes
+Ollama cut or shift the context. With the defaults a window holds 6,492
+characters, less each flagged span's prompt line (about 60 characters); a
+note that fits is one call with exactly the old prompt, so results on such
+notes do not change. A longer note is cut at paragraph, line or word
+boundaries, never inside a flagged span, with windows overlapping by up to
+400 characters so an identifier at a cut is seen whole in one window. A
+flagged span goes to each window that holds it whole, with offsets relative
+to that window. Every snippet from every window is searched in the whole
+note, as one call's snippets were, so a name found in one window is also
+redacted in the others. `OllamaClient.generate` still returns a `str` and
+now keeps the server's `done_reason`, `prompt_eval_count` and `eval_count`
+on `last_info`. When a window's reply stopped at the token limit, or its
+prompt took more tokens than `num_ctx - num_predict`, the window is read
+again in smaller windows, at most `max_splits` (2) times; after that,
+`extract` raises `OllamaError` with only numbers in the message. The
+cascade is fail-closed, so a visible failure is right and a silent partial
+pass is not: the CLI exits 1, and `localscrub eval` retries the note, then
+scores it without stage 2 and counts the failure. A backend that reports
+nothing (a test fake, `scripts/eval_lora.py`) relies on the character
+budget alone and keeps the salvage parser. Cost: N windows are N model
+calls; `last_stats` counts windows and calls, and `localscrub scrub --llm`
+prints one stderr line when a note took more than one window. Every note in
+the published corpora is under 3,800 characters, so one window each.
+
 ## Rationale
 
 - **LLMs copy; they don't count.** Character offsets from a language model
@@ -99,9 +141,10 @@ spans stage 2 adds, so the merge still never redacts less.
   stage-1 entity (and its placeholder type) wins; typing quality on those
   spans is bounded by stage-1 calibration until a smarter reconciliation is
   worth its complexity.
-- One model call per document, whole-document context; long documents will
-  need chunking (deferred until an input longer than a model context shows up
-  in practice).
+- One model call per document that fits one prompt; a longer document is
+  read in overlapping windows, one call each, and each window has only its
+  own text as context (amendment "long notes in windows"; chunking was
+  first deferred until an input longer than a model context showed up).
 - The backend seam is `analyzer.Stage2` (a Protocol) and `llm.OllamaClient`;
   vLLM/Bedrock adapters implement the same `generate` shape later without
   touching the merge.
