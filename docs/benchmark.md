@@ -4,12 +4,16 @@ The comparison this project exists to win — and to report honestly where it
 doesn't. Everything here runs on one machine, on public or synthetic data,
 and is exactly reproducible.
 
-> **2026-12-01:** the localscrub stage 1 and stage 1 + NER rows below predate
-> the label-anchored name recognizer and the NER re-checks. Current numbers
-> for those two configurations are at the top of [results.md](results.md):
-> stage 1 redaction recall is now 0.716 (template) and 0.766 (MTSamples),
-> and stage 1 + NER is 0.997 and 0.999. Presidio and the LLM rows were not
-> re-run.
+> **Note 2026-12-04: every localscrub row below predates the detection fixes
+> of 2026-12-04** (union of overlapping spans, NER token windows, new stage-1
+> formats, tolerant stage-2 matching and long-note windows, redaction recall
+> that counts only redacted spans, pinned NER model). A rerun is pending; the
+> note at the top of [results.md](results.md) says which change touches which
+> rows. The stage 1 and stage 1 + NER rows also predate the 2026-12-01
+> label-anchored names and NER re-checks: the newer, also pre-fix, numbers
+> are at the top of results.md (stage 1 redaction recall 0.716 template and
+> 0.766 MTSamples; stage 1 + NER 0.997 and 0.999). The Presidio rows are not
+> affected by these changes and were not re-run.
 
 ## Systems compared
 

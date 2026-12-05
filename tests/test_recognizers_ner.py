@@ -321,9 +321,7 @@ def test_field_label_before_a_span_is_never_rechecked():
 def test_house_number_at_line_start_recovered():
     line = "8024 Kestrel Ln, Quarry Bend, OH 48132"
     text = f"Sincerely,{chr(10)}{line}"
-    pipe = MappingPipeline(
-        {text: [find(text, line[5:], "LOC")], line: [find(line, line, "LOC")]}
-    )
+    pipe = MappingPipeline({text: [find(text, line[5:], "LOC")], line: [find(line, line, "LOC")]})
     [entity] = NerRecognizer(pipeline=pipe).analyze(text)
     assert entity.type is EntityType.GEO_SUBDIVISION
     assert entity.text == line
@@ -398,9 +396,7 @@ def test_lone_capitalized_abbreviation_is_not_a_name():
 def test_lowercase_full_name_recovers_its_first_name():
     text = "I am referring mio olison for review."
     repaired = "I am referring Mio Olison for review."
-    pipe = MappingPipeline(
-        {text: [find(text, "olison")], repaired: [find(repaired, "Mio Olison")]}
-    )
+    pipe = MappingPipeline({text: [find(text, "olison")], repaired: [find(repaired, "Mio Olison")]})
     [entity] = NerRecognizer(pipeline=pipe).analyze(text)
     assert entity.text == "mio olison"
 

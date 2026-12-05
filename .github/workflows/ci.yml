@@ -5,14 +5,70 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
+    name: test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows: the CLI has path, encoding and atomic-rename code
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          version: "0.11.29"
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+      # Runtime + the dev group (pytest, ruff). No extras: the tests use fakes
+      # for the NER model and Ollama, so torch and transformers are not needed.
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      # Python sources only: this ruff version also formats Python code blocks
+      # in Markdown, and the docs are not formatted that way.
+      - run: uv run ruff format --check src tests scripts
+      # Includes the perf-marked tests (wall-clock bounds with a 10x margin).
+      # real_model tests skip unless LOCALSCRUB_REAL_MODEL_TESTS=1.
+      - run: uv run pytest -q
+      # TODO: no type checker is in uv.lock yet. Add mypy (or pyright) to the
+      # dev group, fix or scope its findings, then enable this step:
+      # - run: uv run mypy src
+
+  build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          version: "0.11.29"
           python-version: "3.12"
-      - run: uv sync
-      - run: uv run ruff check .
-      - run: uv run pytest -q
+      - run: uv build
+      - name: Install the wheel in a clean venv and smoke-test it
+        run: |
+          uv venv "$RUNNER_TEMP/smoke"
+          py="$RUNNER_TEMP/smoke/bin/python"
+          uv pip install --python "$py" dist/*.whl
+          version=$("$py" -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          test "$("$RUNNER_TEMP/smoke/bin/localscrub" --version)" = "localscrub $version"
+          test "$("$py" -m localscrub --version)" = "localscrub $version"
+          "$py" - dist/*.whl <<'EOF'
+          import sys, zipfile
+          names = zipfile.ZipFile(sys.argv[1]).namelist()
+          assert "localscrub/py.typed" in names, "py.typed is missing from the wheel"
+          extra = [n for n in names if n.split("/")[0] in {"tests", "docs", "scripts", "paper", "data"}]
+          assert not extra, f"unexpected files in the wheel: {extra}"
+          print(f"{len(names)} files in the wheel, py.typed included")
+          EOF

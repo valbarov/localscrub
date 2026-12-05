@@ -1,0 +1,177 @@
+# Changelog
+
+All notable changes to localscrub are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
+uses [semantic versioning](https://semver.org/) with a pre-1.0 API: a minor
+version can change behavior.
+
+## [Unreleased]
+
+Entries marked **(behavior change)** can change the output, the exit code or
+the cost of a run. Read them before you upgrade.
+
+The accuracy tables in [docs/results.md](docs/results.md) and
+[docs/benchmark.md](docs/benchmark.md) were measured before these changes. A
+rerun is pending.
+
+### Added
+
+- Batch mode: `scrub` takes several files or a folder, with `--out-dir`,
+  `--glob` (default `*.txt`), `-r`/`--recursive`, `--reports` and `--audits`.
+  Models load once per run, inputs are never overwritten, and a failed file is
+  skipped and makes the run exit 1.
+- `--version` and `python -m localscrub`. The version comes from the package
+  metadata.
+- `--encoding` for input that is not UTF-8.
+- `--offline` (a missing NER model is an error instead of a download) and
+  `--ner-revision <commit>` to pin a custom `--ner-model`.
+- Stage-1 formats: partial dates (`March 15`, `March 2024`, `03/2024`),
+  `03.15.1950`, `15-Mar-2024`, `2024/03/15`, dotted SSNs, ten bare digits,
+  phone extensions, international `+44 ...` numbers, ages such as `92 y.o.`
+  and `94-yr-old`, short MRNs, and `Last, First`, single-word and accented
+  names in header fields. Ambiguous forms are escalated, not accepted.
+- Stage 1 detects a name that fills a header field (`Patient: ...`,
+  `Signed by: ...`), at confidence 0.60, so it is redacted and escalated.
+- New labeled identifiers in stage 1: accession and specimen numbers
+  (`OTHER_UNIQUE_ID`); license, NPI, DEA and clinician ID numbers
+  (`LICENSE_NUMBER`); grouped and slashed MRNs and `patient identifier`.
+- NER extra: re-checks of line starts and of lines in all caps or lower
+  case, and joins address parts split after the house number. These add
+  model calls: one MTSamples run went from 152 s to 252 s.
+  `NerRecognizer(case_recheck=False)` turns the letter-case pass off.
+- [docs/coverage.md](docs/coverage.md): what each tier detects, per entity
+  type. A test checks the table against the code.
+- The CLI prints how many stage-2 snippets matched nowhere in the text
+  (a count, never the text); `LlmExtractor.last_stats` has the numbers.
+- `CONTRIBUTING.md`, `SUPPORT.md`, `SECURITY.md` and this changelog. CI runs
+  on Linux and Windows with Python 3.12 and 3.13, and a tag `v*` builds the
+  release.
+
+### Changed
+
+- **(behavior change)** Exit codes are now documented and consistent:
+  0 success, 1 runtime failure (IO, model, Ollama, any failed file in batch
+  mode), 2 usage error, 3 `--fail-on-detect` found something. A user error
+  (`--threshold` below the floor, input that does not decode, `--out` into a
+  missing folder, an `--ollama-host` that is not an http(s) URL) gives one
+  line on stderr instead of a traceback.
+- **(behavior change)** A leading UTF-8 byte-order mark is dropped from input
+  files. For such a file, every offset in the JSON report and the audit log
+  is one lower than before.
+- **(behavior change)** The default NER model (`obi/deid_roberta_i2b2`) and
+  the OpenMed 44M model are pinned to a Hub commit. A cached copy of another
+  commit is not used: the first `--ner` run downloads the pinned commit (or
+  fails under `--offline`). A cached model loads with no network request.
+- **(behavior change)** The ONNX export folder name now includes the model
+  commit (`~/.cache/localscrub/onnx/<model>--<commit>-int8`). The first
+  `--ner-backend onnx` run after the upgrade exports the model again, which
+  takes a few minutes. The old `<model>-int8` folder is no longer used and
+  can be deleted.
+- **(behavior change)** A value labeled as an SSN (`SSN: 123456789`) is
+  accepted in any separator style at 0.95 instead of escalated.
+- `--ollama-host` that is not this machine prints a warning: every stage-2
+  prompt holds the note text.
+- The README no longer says that all 18 Safe Harbor categories are detected.
+  Vehicle, device and biometric identifiers, passports, national IDs and
+  secrets have no rule or NER coverage.
+
+### Fixed
+
+- **(behavior change)** Partly overlapping spans are redacted as their union.
+  Before, the span that lost the overlap was dropped whole, so its extra
+  characters stayed in the output (a URL around an email, the tail of a
+  stage-2 span).
+- **(behavior change)** Stage-2 snippets now match across letter case and
+  line breaks, and never inside a word. Before, `Quimby` from the model left
+  `QUIMBY` in the text, and `May` matched inside `Maybe`.
+- **(behavior change)** Stage 2 reads a note longer than one prompt (about
+  6,500 characters with the defaults) in overlapping windows, one call each.
+  Before, Ollama could cut a long note without an error, and that part got
+  no stage-2 pass. A reply that is still cut fails the run with exit 1.
+- The NER extra cuts its input into windows sized in model tokens. Before,
+  1,500-character windows of dense text could exceed 512 tokens and the rest
+  of the window was dropped without notice.
+- A labeled MRN, license, plan, account or accession value longer than the
+  old maximum is taken whole. Before, the rest stayed in the output
+  (`MRN: 1234567890123456` became `[MRN_1]3456`).
+- A URL no longer includes the period that ends the sentence.
+- Redaction recall in `localscrub eval` counts only redacted spans. Before,
+  a span that was escalated but not redacted was counted as removed.
+- Stage 1 runs in linear time on large and dense input. Before, an 80,000
+  character run with no `@` took 9 s in the email pattern, and overlap
+  resolution and redaction were quadratic in the number of matches.
+- NER: a period after a closing initial (`Spencer G.`) stays in the name
+  span, and overlapping finds of one identifier are merged.
+
+### Security
+
+- Error and warning text no longer contains model replies or Ollama response
+  bodies. Before, a stage-2 parse error printed the first 200 characters of
+  the reply, which can quote the note, to stderr and to eval warnings. Crash
+  tracebacks no longer show local variables.
+- A cached NER model loads with no update check or metadata call to
+  huggingface.co, and the pinned commits keep a changed upload to the model
+  repository from changing what is redacted.
+- In batch mode, the summary line holds counts only and the audit log has
+  `"source": null`, because file names can be PHI.
+
+## [0.2.1] - 2026-11-22
+
+Maintenance release with no code changes.
+
+### Fixed
+
+- A commit reference in the M2 testing notes.
+- The project version in `uv.lock` matches `pyproject.toml` again.
+
+## [0.2.0] - 2026-10-12
+
+### Added
+
+- `--ner-backend onnx` (`[ner-onnx]` extra): an int8 ONNX export of the NER
+  model, about 3x faster on CPU with the same scores.
+- `--ner-model` to swap the NER checkpoint, with
+  `OpenMed/OpenMed-PII-SuperClinical-Small-44M-v1` as an opt-in alternative.
+- The stage-2 prompt asks for narrative identifiers by name: facilities,
+  employers, occupations and narrative dates.
+
+### Changed
+
+- A stage-2 span that contains every stage-1 span it overlaps now replaces
+  those fragments (ADR 0002 amendment), so the merge redacts more, never
+  less.
+- `localscrub eval` retries a note once when stage 2 fails, then scores it
+  without stage 2 and reports `llm_failures`, instead of ending the run.
+
+### Fixed
+
+- NER: facility and employer labels (`HOSP`, `PATORG`) were dropped; words
+  on the next line got a name's high score; `Marcus T.` and `Whitfield`
+  stayed two spans.
+- Documentation: the default NER model has 355M parameters (RoBERTa-large).
+
+## [0.1.0] - 2026-07-29
+
+First release.
+
+### Added
+
+- Stage 1: rule recognizers for emails, phone and fax numbers, SSNs, credit
+  cards (Luhn), IP addresses, URLs, dates, ages over 89, and labeled MRN,
+  health-plan and account numbers, with confidence bands. Uncertain spans
+  are redacted and escalated.
+- `[ner]` extra: the `obi/deid_roberta_i2b2` clinical NER model for names and
+  places, on CPU.
+- Stage 2 (`--llm`): a local Ollama model extracts verbatim snippets and
+  adjudicates escalations, merged additively so it cannot remove a
+  redaction (ADR 0002).
+- CLI: `scrub` (redacted text, JSON report, `--report-only`,
+  `--fail-on-detect`, JSONL audit log), `synth`, `mtsamples`, `sft` and
+  `eval`.
+- Evaluation harness with per-entity precision, recall and redaction recall,
+  and the quickstart, threat model and benchmark docs.
+
+[Unreleased]: https://github.com/valbarov/localscrub/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/valbarov/localscrub/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/valbarov/localscrub/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/valbarov/localscrub/releases/tag/v0.1.0

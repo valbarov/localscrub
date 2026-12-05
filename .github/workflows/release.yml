@@ -1,0 +1,98 @@
+name: release
+
+# Push a tag vX.Y.Z whose version matches pyproject.toml. The build job checks
+# the tag, builds the sdist and wheel and smoke-tests the wheel; the other two
+# jobs create the GitHub release and publish to PyPI from those same files.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          version: "0.11.29"
+          python-version: "3.12"
+      - name: Check that the tag matches the version in pyproject.toml
+        run: |
+          version=$(uv run --no-project python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in pyproject.toml"
+            exit 1
+          fi
+      - run: uv build
+      - name: Install the wheel in a clean venv and smoke-test it
+        run: |
+          uv venv "$RUNNER_TEMP/smoke"
+          uv pip install --python "$RUNNER_TEMP/smoke/bin/python" dist/*.whl
+          test "$("$RUNNER_TEMP/smoke/bin/localscrub" --version)" = "localscrub ${GITHUB_REF_NAME#v}"
+          unzip -l dist/*.whl | grep -q ' localscrub/py.typed$'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  github-release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist
+          path: dist/
+      - name: Create the GitHub release with the CHANGELOG.md section as notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v head="## [$version]" \
+            'index($0, "## [") == 1 { on = (index($0, head) == 1); next } on' \
+            CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::warning::no section for $version in CHANGELOG.md"
+            echo "See CHANGELOG.md." > notes.md
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+
+  # NEEDS ONE-TIME SETUP BY THE OWNER before the first tagged release, or this
+  # job fails (the GitHub release above does not depend on it):
+  #   1. On PyPI, project localscrub > Settings > Publishing: add a trusted
+  #      publisher for GitHub, owner valbarov, repository localscrub,
+  #      workflow release.yml, environment pypi.
+  #   2. On GitHub, Settings > Environments: create the environment "pypi"
+  #      (optionally with required reviewers).
+  # No API token is stored: PyPI accepts the job's short-lived OIDC token.
+  pypi:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/localscrub/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
