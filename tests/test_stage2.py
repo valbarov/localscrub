@@ -9,7 +9,7 @@ from localscrub.entities import Entity, EntityType, Stage
 from localscrub.evaluation import evaluate
 from localscrub.llm import GenerationInfo, OllamaError
 from localscrub.redact import apply_redactions
-from localscrub.stage2 import STAGE2_TYPES, ExtractionStats, LlmExtractor
+from localscrub.stage2 import STAGE2_TYPES, ExtractionStats, LlmExtractor, extraction_prompt
 
 NOTE = (
     "Pt Alma Quimby seen by Dr. Otto Fenwick. Alma Quimby lives at "
@@ -43,6 +43,24 @@ def test_extractor_prefers_longer_overlapping_snippet():
     client = FakeClient(reply_with(("NAME", "Otto Fenwick"), ("NAME", "Fenwick")))
     entities = LlmExtractor(client).extract(NOTE)
     assert [e.text for e in entities] == ["Otto Fenwick"]
+
+
+def test_extractor_merges_partly_overlapping_snippets_into_their_union():
+    # Neither snippet holds the other: dropping the shorter would leave
+    # "Otto " in the text.
+    client = FakeClient(reply_with(("NAME", "Otto Fenwick"), ("NAME", "Fenwick, RN noted")))
+    text = "Seen by Otto Fenwick, RN noted no change."
+    [entity] = LlmExtractor(client).extract(text)
+    assert entity.text == "Otto Fenwick, RN noted"
+    assert (entity.type, entity.stage) == (EntityType.NAME, Stage.LLM)
+
+
+def test_extractor_union_takes_the_type_of_the_longest_snippet():
+    client = FakeClient(reply_with(("NAME", "old mill"), ("OTHER_UNIQUE_ID", "mill on Pine Road")))
+    text = "He worked at the old mill on Pine Road."
+    [entity] = LlmExtractor(client).extract(text)
+    assert entity.text == "old mill on Pine Road"
+    assert entity.type is EntityType.OTHER_UNIQUE_ID
 
 
 def test_extractor_skips_absent_and_invalid_items():
@@ -274,13 +292,24 @@ def test_full_face_photo_excluded_from_stage2_types():
     assert EntityType.FULL_FACE_PHOTO not in STAGE2_TYPES
 
 
-def test_prompt_includes_flagged_spans():
+FLAGGED = "Stage 1 flagged these uncertain spans"
+
+
+def flagged_lines(prompt):
+    """(text, start, end) of each flagged span a prompt lists."""
+    found = re.findall(r'^- "(.*)" \(chars (\d+)-(\d+), reason: ', prompt, re.MULTILINE)
+    return [(text, int(start), int(end)) for text, start, end in found]
+
+
+def test_flagged_spans_go_to_a_second_prompt_only():
     client = FakeClient(reply_with())
     result = scrub("Reach me at 555-0142 sometime.")  # 7-digit local: escalates
     assert result.escalations
     LlmExtractor(client).extract(result.text, result.escalations)
-    assert "555-0142" in client.prompts[0]
-    assert "low_confidence" in client.prompts[0]
+    first, second = client.prompts
+    assert FLAGGED not in first and "low_confidence" not in first
+    assert flagged_lines(second) == [("555-0142", 12, 20)]
+    assert "low_confidence" in second
 
 
 def test_scrub_cascade_adds_and_redacts_llm_entities():
@@ -677,11 +706,17 @@ def document_of(prompt):
 
 
 class WindowFake:
-    """Answers each window from its document; can report server counts like Ollama."""
+    """Answers each window from its document; can report server counts like Ollama.
 
-    def __init__(self, answer=None, info=None):
+    ``second`` and ``second_info``, when given, replace ``answer`` and
+    ``info`` for prompts that list flagged spans (the second pass).
+    """
+
+    def __init__(self, answer=None, info=None, *, second=None, second_info=None):
         self.answer = answer or (lambda document: [])
         self.info = info
+        self.second = second
+        self.second_info = second_info
         self.prompts = []
         self.kwargs = []
         self.last_info = None
@@ -690,8 +725,11 @@ class WindowFake:
         self.prompts.append(prompt)
         self.kwargs.append(kwargs)
         document = document_of(prompt)
-        self.last_info = self.info(document) if self.info else None
-        return reply_with(*self.answer(document))
+        flagged = FLAGGED in prompt
+        answer = self.second if flagged and self.second else self.answer
+        info = self.second_info if flagged and self.second_info else self.info
+        self.last_info = info(document) if info else None
+        return reply_with(*answer(document))
 
     def documents(self):
         return [document_of(p) for p in self.prompts]
@@ -715,17 +753,24 @@ def assert_covers(note, spans):
 
 
 @pytest.mark.parametrize("text", list(SINGLE_CALL_PROMPTS))
-def test_short_note_is_one_call_with_the_unchanged_prompt(text):
+def test_short_note_prompts_are_unchanged(text):
+    # The first call never lists flagged spans. A flagged span the (empty)
+    # reply did not cover is asked in a second call, which sends exactly the
+    # prompt the single-call extractor sent.
     result = scrub(text)
     client = WindowFake()
     extractor = LlmExtractor(client)
     extractor.extract(result.text, result.escalations)
-    [prompt] = client.prompts
-    assert hashlib.sha256(prompt.encode()).hexdigest() == SINGLE_CALL_PROMPTS[text]
-    [kwargs] = client.kwargs
-    assert kwargs.pop("schema")
-    assert kwargs == {"seed": 0, "temperature": 0.0, "num_ctx": 8192, "num_predict": 4096}
-    assert extractor.last_stats == ExtractionStats(0, 0, 0, 0, windows=1, calls=1)
+    flagged = len(result.escalations)
+    assert client.prompts[0] == extraction_prompt(text)
+    assert len(client.prompts) == 1 + bool(flagged)
+    assert hashlib.sha256(client.prompts[-1].encode()).hexdigest() == SINGLE_CALL_PROMPTS[text]
+    for kwargs in client.kwargs:
+        assert kwargs.pop("schema")
+        assert kwargs == {"seed": 0, "temperature": 0.0, "num_ctx": 8192, "num_predict": 4096}
+    assert extractor.last_stats == ExtractionStats(
+        0, 0, 0, 0, windows=1, calls=1 + bool(flagged), flagged=flagged, rechecked=flagged
+    )
 
 
 def test_single_window_threshold_in_characters():
@@ -737,10 +782,15 @@ def test_single_window_threshold_in_characters():
     extractor.client = WindowFake()
     extractor.extract(text + "s")
     assert len(extractor.client.prompts) == 2
-    # a flagged span's prompt line counts against the same budget
+    # a flagged span's prompt line counts against the same budget: the second
+    # pass needs two windows, and reads only the one that holds the span
     extractor.client = WindowFake()
     extractor.extract(text, [Escalation(0, 4, "word", "low_confidence", ())])
-    assert len(extractor.client.prompts) == 2
+    first, second = extractor.client.documents()
+    assert first == text
+    assert text.startswith(second) and len(second) < len(text)
+    stats = extractor.last_stats
+    assert (stats.windows, stats.calls, stats.rechecked) == (1, 2, 1)
     # a smaller chars_per_token is more cautious
     assert LlmExtractor(WindowFake(), chars_per_token=1.5).window_chars < 6492
 
@@ -808,11 +858,16 @@ def test_escalations_go_to_the_windows_that_hold_them():
     for i in range(3, 300, 7):  # each spans a line break, like a wrapped name
         start = i * (WIDTH + 1) + 50
         hints.append(Escalation(start, start + 20, note[start : start + 20], "low_confidence", ()))
-    client = WindowFake()
-    LlmExtractor(client).extract(note, hints)
-    spans = spans_of(note, client.documents())
+    client = WindowFake()  # covers nothing, so every flagged span goes to the second pass
+    extractor = LlmExtractor(client)
+    extractor.extract(note, hints)
+    first_pass = extractor.last_stats.windows
+    assert not any(FLAGGED in p for p in client.prompts[:first_pass])
+    prompts = client.prompts[first_pass:]
+    spans = spans_of(note, [document_of(p) for p in prompts])
     assert len(spans) > 2
-    for (s, e), prompt in zip(spans, client.prompts, strict=True):
+    assert_covers(note, spans)  # a flagged span every 7 lines: every window is read
+    for (s, e), prompt in zip(spans, prompts, strict=True):
         listed = [h for h in hints if f"(chars {h.start - s}-{h.end - s}, " in prompt]
         assert listed == [h for h in hints if s <= h.start and h.end <= e]
         for h in listed:  # window-relative offsets point at the flagged text
@@ -820,6 +875,9 @@ def test_escalations_go_to_the_windows_that_hold_them():
     # no cut falls inside a flagged span, so each is seen whole somewhere
     for _, end in spans[:-1]:
         assert not any(h.start < end < h.end for h in hints)
+    stats = extractor.last_stats
+    assert (stats.flagged, stats.rechecked) == (len(hints), len(hints))
+    assert stats.calls == first_pass + len(prompts)
 
 
 def test_cut_reply_is_redone_in_smaller_windows():
@@ -944,3 +1002,184 @@ def test_ollama_client_clears_report_when_a_request_fails(monkeypatch):
     with pytest.raises(OllamaError):
         client.generate("made-up prompt")
     assert client.last_info is None
+
+
+# --- flagged spans in a second call (ADR 0002 amendment) ---------------------
+
+HEADER_NOTE = (
+    "Patient: Alma Quimby\nSeen today for cough. Call 555-0142 if worse.\n\nOtto Fenwick, MD\n"
+)
+
+
+def header_escalations():
+    escalations = scrub(HEADER_NOTE).escalations
+    assert [e.text for e in escalations] == ["Alma Quimby", "555-0142"]
+    return escalations
+
+
+def answers(*entities):
+    return lambda document: list(entities)
+
+
+def test_first_prompt_never_lists_flagged_spans():
+    escalations = header_escalations()
+    client = WindowFake()
+    extractor = LlmExtractor(client)
+    extractor.extract(HEADER_NOTE, escalations)
+    first, second = client.prompts
+    assert first == extraction_prompt(HEADER_NOTE)
+    assert FLAGGED not in first
+    assert second == extraction_prompt(HEADER_NOTE, escalations)
+    assert extractor.last_stats == ExtractionStats(
+        0, 0, 0, 0, windows=1, calls=2, flagged=2, rechecked=2
+    )
+
+
+def test_no_second_call_when_the_first_reply_covers_every_flagged_span():
+    # "0142" only overlaps the flagged "555-0142": that is enough, as in apply_stage2
+    first = answers(("NAME", "Alma Quimby"), ("PHONE", "0142"), ("NAME", "Otto Fenwick"))
+    client = WindowFake(first)
+    extractor = LlmExtractor(client)
+    entities = extractor.extract(HEADER_NOTE, header_escalations())
+    assert len(client.prompts) == 1
+    assert [e.text for e in entities] == ["Alma Quimby", "0142", "Otto Fenwick"]
+    assert extractor.last_stats == ExtractionStats(
+        3, 3, 0, 0, windows=1, calls=1, flagged=2, rechecked=0
+    )
+
+
+def test_second_call_lists_only_the_uncovered_spans_and_results_are_united():
+    client = WindowFake(
+        answers(("NAME", "Alma Quimby"), ("NAME", "Otto Fenwick")),
+        second=answers(("PHONE", "555-0142")),
+    )
+    extractor = LlmExtractor(client)
+    entities = extractor.extract(HEADER_NOTE, header_escalations())
+    first, second = client.prompts
+    assert FLAGGED not in first
+    assert flagged_lines(second) == [("555-0142", 48, 56)]
+    assert document_of(second) == HEADER_NOTE  # a short note: the whole note again
+    assert [e.text for e in entities] == ["Alma Quimby", "555-0142", "Otto Fenwick"]
+    assert extractor.last_stats == ExtractionStats(
+        3, 3, 0, 0, windows=1, calls=2, flagged=2, rechecked=1
+    )
+
+
+@pytest.mark.parametrize(
+    "second", [(), (("NAME", "Otto Fenwick"),), (("NAME", "Fenwick"),)], ids=repr
+)
+def test_second_reply_that_adds_nothing_changes_nothing(second):
+    first = answers(("NAME", "Otto Fenwick"))
+    alone = LlmExtractor(WindowFake(first)).extract(HEADER_NOTE)
+    client = WindowFake(first, second=answers(*second))
+    assert LlmExtractor(client).extract(HEADER_NOTE, header_escalations()) == alone
+    assert len(client.prompts) == 2
+
+
+def test_flagged_block_no_longer_hides_the_signature():
+    # The 0.3.0 regression: with the flagged block in its only prompt, the
+    # model confirmed the flagged header name and stopped listing other
+    # names, mostly the clinician's signature. This fake answers the same
+    # way; the signature must still be found.
+    [name, _] = header_escalations()
+    client = WindowFake(answers(("NAME", "Otto Fenwick")), second=answers(("NAME", "Alma Quimby")))
+    entities = LlmExtractor(client).extract(HEADER_NOTE, [name])
+    assert [e.text for e in entities] == ["Alma Quimby", "Otto Fenwick"]
+    # what the fake answers to the only prompt 0.3.0 sent: no signature
+    old_reply = client.generate(extraction_prompt(HEADER_NOTE, [name]))
+    assert json.loads(old_reply) == {"entities": [{"type": "NAME", "text": "Alma Quimby"}]}
+
+
+def test_apply_stage2_resolves_what_the_second_pass_confirms():
+    client = WindowFake(answers(("NAME", "Otto Fenwick")), second=answers(("NAME", "Alma Quimby")))
+    result = scrub(HEADER_NOTE, stage2=LlmExtractor(client))
+    # both flagged spans were asked in the second call
+    assert [t for t, _, _ in flagged_lines(client.prompts[1])] == ["Alma Quimby", "555-0142"]
+    # confirmed by the second pass: resolved; covered by neither: still escalated
+    assert [e.text for e in result.escalations] == ["555-0142"]
+    for value in ("Alma Quimby", "555-0142", "Otto Fenwick"):
+        assert value not in result.redacted  # the unconfirmed phone stays redacted
+
+
+def test_second_pass_reads_only_the_windows_with_an_uncovered_span():
+    rows = rows_of(400)
+    rows[2] = line(2, "seen with Zorvak Pellam today")
+    note = note_of(rows)
+    covered = note.index("Zorvak Pellam")
+    k = note.index(line(250)) + 6  # "vitals stable" on line 250
+    hints = [
+        Escalation(covered, covered + 13, "Zorvak Pellam", "low_confidence", ()),
+        Escalation(k, k + 13, note[k : k + 13], "low_confidence", ()),
+    ]
+    assert hints[1].text == "vitals stable"
+    client = WindowFake(lambda d: [("NAME", "Zorvak Pellam")] if "Zorvak" in d else [])
+    extractor = LlmExtractor(client)
+    entities = extractor.extract(note, hints)
+    stats = extractor.last_stats
+    assert stats.windows > 3
+    second = client.prompts[stats.windows :]
+    assert 1 <= len(second) <= 2  # 2 only if the span sits in an overlap
+    for prompt in second:
+        document = document_of(prompt)
+        s = note.index(document)
+        # only the uncovered span, at window-relative offsets
+        assert flagged_lines(prompt) == [("vitals stable", k - s, k - s + 13)]
+        assert document[k - s : k - s + 13] == "vitals stable"
+    assert [e.text for e in entities] == ["Zorvak Pellam"]
+    assert (stats.calls, stats.flagged, stats.rechecked) == (stats.windows + len(second), 2, 1)
+
+
+def test_cut_reply_in_the_second_pass_is_redone_in_smaller_windows():
+    rows = rows_of(100)  # 6,100 characters: one window by the budget
+    rows[3] = line(3, "seen with Alma Quimby")
+    rows[95] = line(95, "Otto Fenwick signed")
+    note = note_of(rows)
+    start = note.index("Alma Quimby")
+    hint = Escalation(start, start + 11, "Alma Quimby", "low_confidence", ())
+
+    def cut_whole_note(document):
+        if document == note:
+            return GenerationInfo(done_reason="length", prompt_eval_count=3100, eval_count=4096)
+        return GenerationInfo(done_reason="stop", prompt_eval_count=2000, eval_count=40)
+
+    client = WindowFake(
+        answers(("NAME", "Otto Fenwick")),
+        second=lambda d: [("NAME", "Alma Quimby")] if "Alma Quimby" in d else [],
+        second_info=cut_whole_note,
+    )
+    extractor = LlmExtractor(client)
+    entities = extractor.extract(note, [hint])
+    assert [e.text for e in entities] == ["Alma Quimby", "Otto Fenwick"]
+    first, cut, part = client.documents()  # the half without the span is not read
+    assert first == cut == note
+    assert note.startswith(part) and len(part) < len(note)
+    assert extractor.last_stats == ExtractionStats(
+        2, 2, 0, 0, windows=1, calls=3, flagged=1, rechecked=1
+    )
+
+
+@pytest.mark.parametrize(
+    ("report", "expected"),
+    [
+        (GenerationInfo(done_reason="stop", prompt_eval_count=8192), "prompt took 8192 tokens"),
+        (GenerationInfo(done_reason="length"), "reply stopped at the token limit"),
+    ],
+    ids=["prompt-cut", "reply-cut"],
+)
+def test_second_pass_that_never_fits_fails_closed_without_note_text(report, expected):
+    rows = rows_of(30)
+    for i in (3, 14, 27):
+        rows[i] = line(i, MARKER)
+    note = note_of(rows)
+    hint = Escalation(6, 19, note[6:19], "low_confidence", ())  # "vitals stable", line 0
+    client = WindowFake(answers(("NAME", MARKER)), second_info=lambda d: report)
+    extractor = LlmExtractor(client)
+    with pytest.raises(OllamaError, match=expected) as info:
+        extractor.extract(note, [hint])
+    assert_no_marker(info.value)
+    assert "after 2 splits (max_splits 2)" in str(info.value)
+    assert re.search(r"on a \d+-character window", str(info.value))
+    # first pass, then the note, half of it and a quarter, each with the span
+    assert len(client.prompts) == 4
+    assert all(FLAGGED in p for p in client.prompts[1:])
+    assert extractor.last_stats is None
