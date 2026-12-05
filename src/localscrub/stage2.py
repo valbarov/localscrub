@@ -8,7 +8,9 @@ word), which also redacts repeated mentions (coreference) from a single
 answer. Output is constrained to a JSON schema via Ollama's ``format``
 parameter, so a malformed reply is an error, not a parse gamble. Snippets
 that occur nowhere, and malformed items, are counted on
-:attr:`LlmExtractor.last_stats` (counts only, no text).
+:attr:`LlmExtractor.last_stats` (counts only, no text). A note too long for
+one prompt is read in overlapping windows, never cut silently
+(:class:`LlmExtractor`).
 
 The stage-2 contract is additive and fail-closed:
 
@@ -25,13 +27,14 @@ The stage-2 contract is additive and fail-closed:
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from localscrub.analyzer import Escalation
 from localscrub.entities import Entity, EntityType, Stage
-from localscrub.llm import OllamaClient, OllamaError
+from localscrub.llm import GenerationInfo, OllamaClient, OllamaError
 
 #: everything text-representable; FULL_FACE_PHOTO cannot occur in text
 STAGE2_TYPES: tuple[EntityType, ...] = tuple(
@@ -92,31 +95,163 @@ identifier, simply leave it out:
 """
 
 
+_TYPES = ", ".join(t.value for t in STAGE2_TYPES)
+
+
+def _flagged_line(esc: Escalation) -> str:
+    return f'- "{esc.text}" (chars {esc.start}-{esc.end}, reason: {esc.reason})'
+
+
 def extraction_prompt(text: str, escalations: Sequence[Escalation] = ()) -> str:
     """The stage-2 prompt for ``text`` — also the SFT training prompt.
 
     Fine-tuning trains on exactly what inference sends (including stage-1
     escalation hints), so the tuned model never sees a distribution shift.
+    A long note is sent in windows (:class:`LlmExtractor`); each window is
+    ``text`` here, with escalation offsets relative to it.
     """
     flagged = ""
     if escalations:
-        spans = "\n".join(
-            f'- "{esc.text}" (chars {esc.start}-{esc.end}, reason: {esc.reason})'
-            for esc in escalations
-        )
+        spans = "\n".join(_flagged_line(esc) for esc in escalations)
         flagged = _FLAGGED.format(spans=spans)
-    types = ", ".join(t.value for t in STAGE2_TYPES)
-    return _PROMPT.format(types=types, flagged=flagged, document=text)
+    return _PROMPT.format(types=_TYPES, flagged=flagged, document=text)
+
+
+# --- windows for long notes (ADR 0002, amendment "long notes in windows") ------
+
+#: tokens left free for the model's chat template around the prompt (role
+#: markers, an empty think block)
+_TEMPLATE_TOKENS = 64
+#: the prompt minus the note: instructions, type list and the flagged-span
+#: header (counted even when there are no flagged spans)
+_PROMPT_OVERHEAD_CHARS = len(
+    _PROMPT.format(types=_TYPES, flagged=_FLAGGED.format(spans=""), document="")
+)
+#: a window is never planned shorter than this, and never split below it
+_MIN_WINDOW_CHARS = 200
+
+
+def _hint_cost(esc: Escalation) -> int:
+    """Prompt characters one flagged span adds (its line plus the line break)."""
+    return len(_flagged_line(esc)) + 1
+
+
+def _cut_point(text: str, lo: int, hi: int) -> int:
+    """Where a window ending at most at ``hi`` should end; never at or before ``lo``.
+
+    After the last blank line in ``(lo, hi]``, else after the last line
+    break, else after the last whitespace, else at ``hi``. A cut after a
+    line break never separates CR from LF.
+    """
+    for seps in (("\n\n", "\r\n\r\n"), ("\n",)):
+        ends = [i + len(sep) for sep in seps if (i := text.rfind(sep, lo, hi)) != -1]
+        if ends:
+            return max(ends)
+    for i in range(hi - 1, lo - 1, -1):
+        if text[i].isspace():
+            return i + 1
+    return hi
+
+
+def _plan_windows(
+    text: str,
+    start: int,
+    end: int,
+    budget: int,
+    hints: Sequence[Escalation],
+    overlap: int,
+) -> list[tuple[int, int]]:
+    """Cut ``text[start:end]`` into windows that each fit ``budget`` characters.
+
+    A window's cost is its length plus the prompt lines of the flagged spans
+    that touch it. Consecutive windows overlap by up to ``overlap``
+    characters (the next one starts at a line or word start inside that
+    stretch), so an identifier no longer than the overlap that crosses a cut
+    is seen whole in the next window. Windows cover every character. A cut
+    falls at a paragraph, line or word boundary where one exists in the back
+    half of the window, and is moved off a flagged span so the span is seen
+    whole in one window.
+    """
+    windows: list[tuple[int, int]] = []
+    s = start
+    while True:
+        reach = min(s + budget, end)
+        cost = sum(_hint_cost(h) for h in hints if h.start < reach and h.end > s)
+        limit = s + budget - cost
+        if end <= limit:
+            windows.append((s, end))
+            return windows
+        if limit - s < _MIN_WINDOW_CHARS:
+            raise OllamaError(
+                f"stage 2: flagged spans leave {max(limit - s, 0)} characters of note in a "
+                f"{budget}-character window (minimum {_MIN_WINDOW_CHARS})"
+            )
+        cut = _cut_point(text, s + (limit - s) // 2, limit)
+        moved = True
+        while moved:  # off any flagged span, unless that would make a tiny window
+            moved = False
+            for h in hints:
+                if h.start < cut < h.end and h.start >= s + (limit - s) // 4:
+                    cut, moved = h.start, True
+        windows.append((s, cut))
+        ov = min(overlap, (cut - s) // 2)
+        nxt = cut - ov
+        line = text.find("\n", nxt, cut - ov // 2)
+        if line != -1:
+            nxt = line + 1
+        else:  # start at a word start inside the overlap, if there is one
+            k = nxt
+            while k < cut and not text[k].isspace():
+                k += 1
+            while k < cut and text[k].isspace():
+                k += 1
+            if k < cut:
+                nxt = k
+        s = nxt
+
+
+def _assign_hints(
+    text: str, windows: Sequence[tuple[int, int]], hints: Sequence[Escalation]
+) -> list[tuple[Escalation, ...]]:
+    """The flagged spans each window's prompt lists, in full-text offsets.
+
+    A span goes to every window that contains it whole. A span no window
+    contains whole (longer than a window can hold) goes, clipped, to each
+    window it touches, so no flagged span is left out of every prompt.
+    """
+    contained = [[h for h in hints if s <= h.start and h.end <= e] for s, e in windows]
+    whole = {id(h) for group in contained for h in group}
+    result: list[tuple[Escalation, ...]] = []
+    for (s, e), group in zip(windows, contained, strict=True):
+        inside = {id(h) for h in group}
+        chosen: list[Escalation] = []
+        for h in hints:
+            if id(h) in inside:
+                chosen.append(h)
+            elif id(h) not in whole and h.start < e and h.end > s:
+                a, b = max(h.start, s), min(h.end, e)
+                chosen.append(replace(h, start=a, end=b, text=text[a:b]))
+        result.append(tuple(chosen))
+    return result
+
+
+def _shifted(hints: Sequence[Escalation], offset: int) -> tuple[Escalation, ...]:
+    """``hints`` with offsets relative to a window starting at ``offset``."""
+    if offset == 0:
+        return tuple(hints)
+    return tuple(replace(h, start=h.start - offset, end=h.end - offset) for h in hints)
 
 
 def _parse_reply(reply: str) -> list[object]:
     """The reply's ``entities`` list; salvage complete items if truncated.
 
     ``num_predict`` bounds runaway decoding, so a very long extraction list
-    can arrive cut mid-object. Every complete item is still usable — each is
-    independently verified against the source text — so parse the longest
-    well-formed prefix rather than discarding the note. A reply with no
-    parseable prefix is still an error.
+    can arrive cut mid-object. A reply the server reports as cut never gets
+    here (its window is read again in smaller windows); this salvage is for
+    a backend that does not report it. Every complete item is still usable —
+    each is independently verified against the source text — so parse the
+    longest well-formed prefix rather than discarding the note. A reply with
+    no parseable prefix is still an error.
 
     The reply quotes the note, so error messages state only the failure
     kind, the reply length, and the JSON error position; the raw reply
@@ -251,20 +386,53 @@ class _Haystack:
 class ExtractionStats:
     """Counts from one :meth:`LlmExtractor.extract` call; never any text.
 
-    ``unmatched`` items had a valid type and snippet that occurs nowhere in
-    the note (the model paraphrased or normalized it), so nothing was
-    redacted for them. ``invalid`` items were not objects, had an unknown or
-    disallowed type, or a non-string or blank ``text``.
+    Item counts are summed over all windows. ``unmatched`` items had a valid
+    type and snippet that occurs nowhere in the note (the model paraphrased
+    or normalized it), so nothing was redacted for them. ``invalid`` items
+    were not objects, had an unknown or disallowed type, or a non-string or
+    blank ``text``. ``windows`` is how many windows the note was read in
+    (1 for a note that fits one prompt); ``calls`` is how many model calls
+    that took, including calls whose reply was cut or whose prompt
+    overflowed and were redone as smaller windows.
     """
 
     items: int
     located: int
     unmatched: int
     invalid: int
+    windows: int = 1
+    calls: int = 1
 
 
 class LlmExtractor:
-    """Extracts context-dependent PHI with a local LLM backend."""
+    """Extracts context-dependent PHI with a local LLM backend.
+
+    A note that does not fit one prompt is read in overlapping windows, one
+    model call each (ADR 0002, amendment "long notes in windows"). With no
+    tokenizer for the served model, the window size is a character budget:
+
+        tokens  = num_ctx - num_predict - 64 - ceil(prompt overhead chars / chars_per_token)
+        chars   = floor(tokens * chars_per_token)
+
+    The reply keeps its full ``num_predict`` reserve, so a prompt that fits
+    leaves room for the longest reply and Ollama never has to cut or shift
+    the context. ``chars_per_token`` is pessimistic on purpose: English
+    clinical prose runs near 4 characters per token, dense IDs, numbers and
+    non-Latin text nearer 1-2. The flagged-span lines a window carries count
+    against the same budget. With the defaults (num_ctx 8192, num_predict
+    4096, 2.0 characters per token; the prompt overhead is 1,571 characters)
+    a window holds 6,492 characters, so a note up to that length (less about
+    60 characters per flagged span) is one call with exactly the prompt a
+    single-call extractor sends.
+
+    When the server reports that a reply stopped at the token limit, or that
+    the prompt took more tokens than the reply reserve leaves (see
+    :class:`~localscrub.llm.GenerationInfo`), that window is read again in
+    smaller windows, up to ``max_splits`` times; after that, ``extract``
+    raises :class:`OllamaError` (numbers only): a visible failure, never a
+    silent partial pass. A backend that reports nothing is trusted to the
+    character budget, and a cut reply from it is salvaged item by item.
+    """
 
     def __init__(
         self,
@@ -273,48 +441,75 @@ class LlmExtractor:
         confidence: float = 0.85,
         seed: int = 0,
         num_ctx: int = 8192,
+        chars_per_token: float = 2.0,
+        overlap_chars: int = 400,
+        max_splits: int = 2,
     ) -> None:
+        if chars_per_token <= 0:
+            raise ValueError(f"chars_per_token must be positive, got {chars_per_token}")
+        if overlap_chars < 0 or max_splits < 0:
+            raise ValueError("overlap_chars and max_splits must not be negative")
         self.client = client if client is not None else OllamaClient()
         self.confidence = confidence
         self.seed = seed
-        # Ollama defaults to a 4096-token window; long documents (e.g. the
-        # MTSamples benchmark) would be silently truncated at that size.
+        # Ollama defaults to a 4096-token window and cuts a longer prompt
+        # without an error; the window plan keeps every prompt inside num_ctx.
         self.num_ctx = num_ctx
         # Bounds runaway schema-constrained decoding (it can loop until the
-        # request timeout). Truncated replies are salvaged item by item.
+        # request timeout), and is the reply reserve in the window budget.
         self.num_predict = 4096
+        self.chars_per_token = chars_per_token
+        self.overlap_chars = overlap_chars
+        self.max_splits = max_splits
         #: counts from the last successful :meth:`extract` call (None before
         #: the first one, and while a call is running or after it failed)
         self.last_stats: ExtractionStats | None = None
+
+    @property
+    def window_chars(self) -> int:
+        """Characters of note plus flagged-span lines that one prompt may hold."""
+        overhead = math.ceil(_PROMPT_OVERHEAD_CHARS / self.chars_per_token)
+        tokens = self.num_ctx - self.num_predict - _TEMPLATE_TOKENS - overhead
+        return max(0, math.floor(tokens * self.chars_per_token))
 
     def extract(self, text: str, escalations: Sequence[Escalation] = ()) -> tuple[Entity, ...]:
         """All LLM-found identifier spans in ``text``, sorted, non-overlapping.
 
         Items the model returned but that produced no span are counted on
-        :attr:`last_stats`.
+        :attr:`last_stats`. Every snippet, from any window, is searched in
+        the whole note, so a name found in one window is also redacted where
+        it recurs in the others, as with a single call.
         """
         self.last_stats = None
-        reply = self.client.generate(
-            extraction_prompt(text, escalations),
-            schema=_SCHEMA,
-            seed=self.seed,
-            temperature=0.0,
-            num_ctx=self.num_ctx,
-            num_predict=self.num_predict,
-        )
-        items = _parse_reply(reply)
+        budget = self.window_chars
+        if budget < _MIN_WINDOW_CHARS:
+            raise OllamaError(
+                f"stage 2: num_ctx {self.num_ctx} leaves {budget} characters per window after "
+                f"the {self.num_predict}-token reply reserve (minimum {_MIN_WINDOW_CHARS}); "
+                "raise num_ctx"
+            )
+        hints = tuple(escalations)
+        windows = _plan_windows(text, 0, len(text), budget, hints, self.overlap_chars)
+        replies: list[list[object]] = []  # parsed items, one list per window read
+        calls = [0]
+        for (start, end), window_hints in zip(
+            windows, _assign_hints(text, windows, hints), strict=True
+        ):
+            self._read_window(text, start, end, window_hints, 0, replies, calls)
+        items = [item for window_items in replies for item in window_items]
 
         haystack = _Haystack(text)
+        found: dict[str, list[tuple[int, int]] | None] = {}  # one search per distinct snippet
         candidates: list[Entity] = []
         located = unmatched = invalid = 0
         for item in items:
             entity_type = self._valid_type(item)
             snippet = item.get("text") if isinstance(item, dict) else None
-            spans = (
-                haystack.locate(snippet)
-                if entity_type is not None and isinstance(snippet, str)
-                else None
-            )
+            spans = None
+            if entity_type is not None and isinstance(snippet, str):
+                if snippet not in found:
+                    found[snippet] = haystack.locate(snippet)
+                spans = found[snippet]
             if entity_type is None or spans is None:
                 invalid += 1
                 continue
@@ -333,7 +528,9 @@ class LlmExtractor:
                 )
                 for start, end in spans
             )
-        self.last_stats = ExtractionStats(len(items), located, unmatched, invalid)
+        self.last_stats = ExtractionStats(
+            len(items), located, unmatched, invalid, windows=len(replies), calls=calls[0]
+        )
 
         # Longer snippet wins overlaps ("Alma Quimby" over "Quimby").
         candidates.sort(key=lambda e: (e.start - e.end, e.start))
@@ -343,6 +540,61 @@ class LlmExtractor:
                 accepted.append(candidate)
         accepted.sort(key=lambda e: e.start)
         return tuple(accepted)
+
+    def _read_window(
+        self,
+        text: str,
+        start: int,
+        end: int,
+        hints: Sequence[Escalation],
+        depth: int,
+        replies: list[list[object]],
+        calls: list[int],
+    ) -> None:
+        """Run the model on ``text[start:end]``; redo it in smaller windows if it did not fit."""
+        calls[0] += 1
+        reply = self.client.generate(
+            extraction_prompt(text[start:end], _shifted(hints, start)),
+            schema=_SCHEMA,
+            seed=self.seed,
+            temperature=0.0,
+            num_ctx=self.num_ctx,
+            num_predict=self.num_predict,
+        )
+        problem = self._overflow(getattr(self.client, "last_info", None))
+        if problem is None:
+            replies.append(_parse_reply(reply))
+            return
+        size = end - start
+        if depth >= self.max_splits or size < 2 * _MIN_WINDOW_CHARS:
+            raise OllamaError(
+                f"stage 2: {problem} on a {size}-character window after {depth} "
+                f"split{'' if depth == 1 else 's'} (max_splits {self.max_splits}); "
+                "stage 2 cannot cover this note"
+            )
+        overlap = min(self.overlap_chars, size // 4)
+        budget = (size + sum(_hint_cost(h) for h in hints) + 1) // 2 + overlap
+        windows = _plan_windows(text, start, end, budget, hints, overlap)
+        for (s, e), window_hints in zip(windows, _assign_hints(text, windows, hints), strict=True):
+            self._read_window(text, s, e, window_hints, depth + 1, replies, calls)
+
+    def _overflow(self, info: object) -> str | None:
+        """Why the server's report says the last window did not fit (numbers only), or None."""
+        if not isinstance(info, GenerationInfo):
+            return None  # a backend that reports nothing: trust the character budget
+        if info.done_reason == "length":
+            return (
+                f"the reply stopped at the token limit (num_predict {self.num_predict}, "
+                f"num_ctx {self.num_ctx})"
+            )
+        room = self.num_ctx - self.num_predict
+        if info.prompt_eval_count is not None and info.prompt_eval_count > room:
+            return (
+                f"the prompt took {info.prompt_eval_count} tokens, more than the {room} left "
+                f"beside the reply reserve (num_ctx {self.num_ctx}, num_predict "
+                f"{self.num_predict})"
+            )
+        return None
 
     @staticmethod
     def _valid_type(item: object) -> EntityType | None:

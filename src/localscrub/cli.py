@@ -275,6 +275,18 @@ def _warn_stage2_drops(unmatched: int, invalid: int) -> None:
         typer.secho(f"stage 2: {invalid} invalid {noun} skipped", err=True, fg=typer.colors.YELLOW)
 
 
+def _note_stage2_windows(notes: int, windows: int, *, batch: bool) -> None:
+    """Say when a long note took more than one stage-2 call (counts only)."""
+    if not notes:
+        return
+    if batch:
+        noun = "note" if notes == 1 else "notes"
+        message = f"stage 2: {notes} {noun} split into windows ({windows} windows in total)"
+    else:
+        message = f"stage 2: note split into {windows} windows"
+    typer.secho(message, err=True)
+
+
 @app.command()
 def scrub(
     paths: Annotated[
@@ -455,7 +467,10 @@ def scrub(
         typer.secho(str(exc), err=True, fg=typer.colors.RED)
         raise typer.Exit(1) from exc
     if stage2 is not None and stage2.last_stats is not None:
-        _warn_stage2_drops(stage2.last_stats.unmatched, stage2.last_stats.invalid)
+        stats = stage2.last_stats
+        if stats.windows > 1:
+            _note_stage2_windows(1, stats.windows, batch=False)
+        _warn_stage2_drops(stats.unmatched, stats.invalid)
     report_data = build_report(result, source=source)
 
     option, target = "", Path()
@@ -514,6 +529,8 @@ class _Totals:
     escalations: int = 0
     unmatched: int = 0
     invalid: int = 0
+    split: int = 0  # notes stage 2 read in more than one window
+    windows: int = 0  # the windows those notes took
 
 
 def _batch_inputs(
@@ -697,7 +714,11 @@ def _scrub_batch(
         if stage2 is not None and stage2.last_stats is not None:
             totals.unmatched += stage2.last_stats.unmatched
             totals.invalid += stage2.last_stats.invalid
+            if stage2.last_stats.windows > 1:
+                totals.split += 1
+                totals.windows += stage2.last_stats.windows
 
+    _note_stage2_windows(totals.split, totals.windows, batch=True)
     _warn_stage2_drops(totals.unmatched, totals.invalid)
     typer.secho(
         f"{totals.done} of {totals.files} files scrubbed, {totals.failed} failed; "

@@ -210,6 +210,43 @@ def test_scrub_llm_all_matched_prints_no_count(monkeypatch):
     assert "stage 2:" not in result.stderr
 
 
+def _counting_llm(monkeypatch):
+    from localscrub.llm import OllamaClient
+
+    calls = []
+
+    def generate(self, prompt, **kwargs):
+        calls.append(prompt)
+        return json.dumps({"entities": []})
+
+    monkeypatch.setattr(OllamaClient, "generate", generate)
+    return calls
+
+
+def test_scrub_llm_says_when_a_note_took_several_windows(monkeypatch):
+    calls = _counting_llm(monkeypatch)
+    long_note = f"Pt {MARKER} seen today.\n" + "Vitals stable, plan unchanged.\n" * 600
+    result = runner.invoke(app, ["scrub", "--llm"], input=long_note)
+    assert result.exit_code == 0
+    assert len(calls) > 1
+    assert f"stage 2: note split into {len(calls)} windows" in result.stderr
+    assert "Quimbleton" not in result.stderr
+
+
+def test_batch_llm_counts_split_notes(monkeypatch, tmp_path):
+    calls = _counting_llm(monkeypatch)
+    (tmp_path / "in").mkdir()
+    (tmp_path / "in" / "short.txt").write_text("Pt seen today.", encoding="utf-8")
+    long_note = "Vitals stable, plan unchanged.\n" * 600
+    (tmp_path / "in" / "long.txt").write_text(long_note, encoding="utf-8")
+    out = tmp_path / "out"
+    result = runner.invoke(app, ["scrub", str(tmp_path / "in"), "--out-dir", str(out), "--llm"])
+    assert result.exit_code == 0, result.stderr
+    windows = len(calls) - 1  # the short note took one call
+    assert windows > 1
+    assert f"stage 2: 1 note split into windows ({windows} windows in total)" in result.stderr
+
+
 def test_eval_llm_failure_prints_no_note_text(monkeypatch, tmp_path):
     _malformed_llm(monkeypatch)
     corpus = tmp_path / "corpus.jsonl"
