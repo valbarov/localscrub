@@ -91,11 +91,17 @@ the revision also overrides the built-in pins.
 ## Tier 2 — + local LLM (GPU, seconds/note)
 
 Requires [Ollama](https://ollama.com) running locally with a model pulled
-(default `qwen3:14b`):
+(default `phi4:14b`, a 9.1 GB download that fits a 16 GB GPU):
 
 ```bash
+ollama pull phi4:14b
 localscrub scrub note.txt --ner --llm
 ```
+
+`--model` takes any other Ollama model. `gemma4:12b` is 30% to 45% faster
+with a little less recall; `qwen3:14b` was the default up to 0.3.1. The
+measured comparison is in
+[ADR 0003](decisions/0003-stage2-default-model.md).
 
 Stage 2 reads the note once more, extracts context-dependent identifiers the
 rules and NER can miss ("the patient's sister works at the bakery on Elm

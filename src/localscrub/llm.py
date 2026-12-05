@@ -14,7 +14,8 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
-DEFAULT_MODEL = "qwen3:14b"
+#: the stage-2 and ``synth --diversify`` model (docs/decisions/0003-stage2-default-model.md)
+DEFAULT_MODEL = "phi4:14b"
 DEFAULT_HOST = "http://localhost:11434"
 
 

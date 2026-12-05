@@ -19,7 +19,71 @@
 > - **Rows with the LLM** (the four-configuration, MTSamples and LoRA tables):
 >   stage-2 snippets match across letter case and line breaks and never
 >   inside a word, and a note longer than one prompt is read in windows
->   instead of being cut by Ollama.
+>   instead of being cut by Ollama. Every such row was measured with
+>   `qwen3:14b`, the default model up to 0.3.1. The default is now
+>   `phi4:14b`; its numbers are in the 2026-12-05 section below.
+
+## Update 2026-12-05: stage-2 model comparison
+
+The stage-2 default changed from `qwen3:14b` to `phi4:14b`
+([ADR 0003](decisions/0003-stage2-default-model.md)). Every row here was
+measured on 2026-12-05 with localscrub 0.3.1 and Ollama 0.40.17 on one
+RTX 5080 Laptop GPU (16 GB), each model 100% on the GPU, temperature 0,
+seed 0, `num_ctx` 8192, one run per row. Model builds: `qwen3:14b`
+`bdbd181c33f2`, `phi4:14b` `ac896e5b8b34`, `gemma4:12b` `6114515d63c1`,
+`qwen3:8b` `500a1f067a9f`, `qwen3.5:latest` `56671c2ab938`. Time is the
+median per note for stage 2 only, with the model already loaded.
+
+Stage 1 + LLM, no NER:
+
+| model | corpus | redaction recall | NAME fully redacted | GEO fully redacted | relaxed P | strict F1 | median s/note | slowest note |
+|---|---|---|---|---|---|---|---|---|
+| `qwen3:14b` | template, 50 notes | 0.940 | 142/142 | 0/30 | 0.99 | 0.91 | 4.9 | 6.6 s |
+| `phi4:14b` | template, 50 notes | **0.978** | 142/142 | **19/30** | 0.97 | 0.87 | 4.8 | 8.9 s |
+| `gemma4:12b` | template, 50 notes | 0.946 | 142/142 | 3/30 | 0.97 | **0.93** | 3.4 | 47.2 s |
+| `qwen3:8b` | template, 50 notes | 0.938 | 141/142 | 0/30 | 0.95 | 0.88 | **2.4** | 5.4 s |
+| `qwen3.5:latest` | template, 50 notes | 0.938 | 136/142 | 5/30 | 0.99 | 0.92 | 4.6 | 7.8 s |
+| `qwen3:14b` | MTSamples, 100 notes | 0.961 | 235/235 | 1/28 | 0.76† | 0.78 | 3.7 | 104.6 s |
+| `phi4:14b` | MTSamples, 100 notes | **0.997** | 235/235 | **26/28** | 0.76† | 0.82 | 3.5 | 28.1 s |
+| `gemma4:12b` | MTSamples, 100 notes | 0.981 | 235/235 | 15/28 | **0.84**† | **0.86** | 2.2 | 5.5 s |
+| `qwen3:8b` | MTSamples, 100 notes | 0.984 | 229/235 | 23/28 | 0.79† | 0.79 | **1.8** | 61.8 s |
+| `qwen3:14b` | MedDeID en-US, 150 notes | 0.899 | 382/399 | 15/73 | **0.83** | 0.81 | 3.3 | 7.4 s |
+| `phi4:14b` | MedDeID en-US, 150 notes | **0.956** | **396/399** | **46/73** | 0.74 | 0.80 | 3.1 | 27.2 s |
+| `gemma4:12b` | MedDeID en-US, 150 notes | 0.942 | 386/399 | 42/73 | **0.83** | **0.85** | **1.8** | 3.6 s |
+
+† lower bound (see the MTSamples section below).
+
+Stage 1 + NER on CPU, no LLM, same notes and same day, for comparison.
+Run time is for the whole corpus, model load included; the Base and Large
+rows were timed while a GPU run was active, so their times are rough.
+
+| NER model | template 50 | template 500 | MTSamples 100 | MedDeID 150 | MedDeID NAME fully redacted | run time, MedDeID |
+|---|---|---|---|---|---|---|
+| `obi/deid_roberta_i2b2` (default) | 0.998 | 0.997 | 0.997 | **0.932** | **360/399** | 203 s |
+| OpenMed 44M | 0.998 | **1.000** | **1.000** | 0.839 | 286/399 | **65 s** |
+| OpenMed Base 184M | 0.994 | 0.997 | **1.000** | 0.818 | 269/399 | 91 s |
+| OpenMed Large 434M | 0.998 | 0.999 | **1.000** | 0.837 | 284/399 | 419 s |
+
+Default NER + LLM on MedDeID en-US (150 notes):
+
+| stage 2 | redaction recall | NAME fully redacted | GEO fully redacted | relaxed P | strict F1 |
+|---|---|---|---|---|---|
+| none (NER alone) | 0.932 | 360/399 | 69/73 | **0.95** | **0.91** |
+| `qwen3:14b` | 0.976 | 386/399 | 71/73 | 0.82 | 0.86 |
+| `phi4:14b` | **0.990** | **398/399** | 71/73 | 0.72 | 0.81 |
+| `gemma4:12b` | 0.979 | 385/399 | **72/73** | 0.81 | 0.87 |
+
+- **The LLMs and the NER models miss different things.** An LLM returns a
+  part of an address; a NER model misses names on MedDeID. Together they
+  reach 0.976 to 0.990 there, above either alone.
+- **`phi4:14b` has the best recall on every corpus** at the time and memory
+  cost of `qwen3:14b`, and pays for it in precision on MedDeID.
+- **A larger OpenMed model does not help**: the 434M model scores like the
+  44M model on every corpus.
+- **`qwen3:8b` and `qwen3.5:latest` miss names**, so they are not an option
+  for a tier whose job is names.
+- One run per row on 50 to 150 notes: a difference of one to three spans
+  is not a finding.
 
 ## Update 2026-12-01: label-anchored names and NER re-checks
 

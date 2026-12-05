@@ -24,7 +24,7 @@ and is exactly reproducible.
 | **localscrub stage 1 + NER** | + `obi/deid_roberta_i2b2`, a 355M-param (RoBERTa-large) token classifier (`[ner]` extra), CPU | stays local |
 | **localscrub stage 1 + NER (onnx)** | the same model as an int8 ONNX export via onnxruntime (`[ner-onnx]` extra, `--ner-backend onnx`), CPU | stays local |
 | **localscrub stage 1 + OpenMed 44M** | `--ner-model OpenMed/OpenMed-PII-SuperClinical-Small-44M-v1`: DeBERTa-v3-small fine-tuned on Nemotron-PII (Apache-2.0), name/place labels only, CPU | stays local |
-| **localscrub cascade (+ LLM)** | + stage-2 local LLM (Ollama, qwen3:14b) for narrative PHI and escalation adjudication | stays local (your GPU) |
+| **localscrub cascade (+ LLM)** | + stage-2 local LLM (Ollama, `qwen3:14b`, the default up to 0.3.1; now `phi4:14b`, see [ADR 0003](decisions/0003-stage2-default-model.md)) for narrative PHI and escalation adjudication | stays local (your GPU) |
 | **cloud de-id APIs** | commercial PHI-detection endpoints | **leaves your machine** — the text to be scrubbed is sent to the provider |
 
 All systems are scored by the same harness (`localscrub.evaluation.score`):

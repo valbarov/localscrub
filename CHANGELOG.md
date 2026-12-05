@@ -7,6 +7,23 @@ version can change behavior.
 
 ## [Unreleased]
 
+### Changed
+
+- **(behavior change)** The default model for `--llm` and for
+  `synth --diversify` is `phi4:14b` (was `qwen3:14b`). Run
+  `ollama pull phi4:14b` once, or pass `--model qwen3:14b` to keep the old
+  model; with neither, `--llm` fails with an HTTP 404 error from Ollama.
+  Measured with stage 1 + LLM on 2026-12-05, redaction recall goes from
+  0.940 to 0.978 on 50 template notes, from 0.961 to 0.997 on the MTSamples
+  benchmark and from 0.899 to 0.956 on MedDeID en-US, at the same time per
+  note (3 to 5 s on a 16 GB GPU). The gain is mostly addresses that are now
+  redacted whole (26 of 28 on MTSamples, 1 of 28 before). The cost:
+  `phi4:14b` redacts more text that is not an identifier on MedDeID
+  (relaxed precision 0.74, 0.83 before; 0.72 against 0.82 with `--ner`).
+  The comparison of five models is in
+  [ADR 0003](docs/decisions/0003-stage2-default-model.md) and
+  [results.md](docs/results.md).
+
 ## [0.3.1] - 2026-12-05
 
 ### Fixed
