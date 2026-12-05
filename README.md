@@ -8,6 +8,7 @@ cloud APIs, no data crossing your trust boundary.
 
 > **Status:** v0.2 — usable, honest about its limits, pre-1.0 API.
 > New here? Start with the **[quickstart](docs/quickstart.md)**. Roadmap: [ROADMAP.md](ROADMAP.md).
+> Changes per release: [CHANGELOG.md](CHANGELOG.md).
 
 ## Why
 
@@ -58,7 +59,8 @@ live in [docs/results.md](docs/results.md). On our benchmark of authentic
 medical-transcription prose, localscrub with the `[ner]` extra fully redacts
 **99.9%** of planted identifiers on CPU, vs. **75%** for Presidio, the
 standard rules-only baseline — measured by the same harness, reproducible
-locally: [docs/benchmark.md](docs/benchmark.md).
+locally: [docs/benchmark.md](docs/benchmark.md). These runs predate the
+detection fixes of 2026-12-04; a rerun is pending.
 
 Deploying on real clinical text? Read the trust-boundary and residual-risk
 discussion first: [docs/threat-model.md](docs/threat-model.md).
@@ -104,8 +106,9 @@ measured. The per-type table with format limits is in
 
 Bug reports and pull requests are welcome: see
 [CONTRIBUTING.md](CONTRIBUTING.md). Where to ask questions, what response to
-expect, supported versions and how to report a security problem are in
-[SUPPORT.md](SUPPORT.md). Never post real patient data in an issue.
+expect and supported versions are in [SUPPORT.md](SUPPORT.md); how to
+report a security problem is in [SECURITY.md](SECURITY.md). Never post real
+patient data in an issue.
 
 ## License
 

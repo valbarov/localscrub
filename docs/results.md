@@ -1,5 +1,26 @@
 # Evaluation results
 
+> **Note 2026-12-04: every table on this page predates the detection fixes
+> of 2026-12-04. A rerun is pending; no number below has been changed.**
+> What the fixes touch (details in [CHANGELOG.md](../CHANGELOG.md)):
+>
+> - **All tables, every configuration**: partly overlapping spans are now
+>   redacted as their union; new stage-1 formats (partial dates, dotted and
+>   international numbers, `Last, First` and accented names); labeled IDs are
+>   taken whole; a URL no longer takes the sentence-final period (the URL
+>   strict 0.00 rows); redaction recall now counts only spans that were
+>   redacted, so a redaction-recall number can only stay or go down from this
+>   change alone.
+> - **Rows with NER** (the NER column of the 2026-12-01 table, the stage 1 +
+>   `[ner]` table, the NER rows of the four-configuration and MTSamples
+>   tables): the NER input is cut into token windows instead of 1,500
+>   characters, so dense text is no longer dropped; the model is now pinned to
+>   commit `78f2152eb93d`, while these runs recorded no commit.
+> - **Rows with the LLM** (the four-configuration, MTSamples and LoRA tables):
+>   stage-2 snippets match across letter case and line breaks and never
+>   inside a word, and a note longer than one prompt is read in windows
+>   instead of being cut by Ollama.
+
 ## Update 2026-12-01: label-anchored names and NER re-checks
 
 Stage 1 now detects names that fill a header field (`Patient: ...`,
@@ -201,10 +222,10 @@ Reading it:
   label-anchored names; see the update at the top.) The structured-identifier rows stay at 1.00 in
   every configuration: the additive merge (ADR 0002) never lets a model
   overrule a rule.
-- **URL strict = 0.00** in all configs: `UrlRecognizer` swallows
-  sentence-final punctuation. Known bug, tracked for a recognizer fix.
-  (Fixed in code since 2026-12-04: a URL no longer ends in `.,;:!?`. The
-  numbers on this page predate the fix; the URL rows need a rerun.)
+- **URL strict = 0.00** in all configs: when these runs were made,
+  `UrlRecognizer` took sentence-final punctuation into the span. Fixed on
+  2026-12-04 (a URL no longer ends in `.,;:!?`); the URL rows show the old
+  behavior until the rerun.
 - Per-type regression floors are enforced in CI by
   `tests/test_evaluation.py`; a recognizer change that drops a structured
   type below 0.95 relaxed P/R fails the build.

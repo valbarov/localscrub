@@ -123,9 +123,7 @@ class Analyzer:
             if candidate.confidence < config.accept_threshold and not config.redact_escalated:
                 continue
             group = [a for a, _, _ in hits]
-            inside = sum(
-                min(candidate.end, a.end) - max(candidate.start, a.start) for a in group
-            )
+            inside = sum(min(candidate.end, a.end) - max(candidate.start, a.start) for a in group)
             if inside == candidate.end - candidate.start:
                 continue  # nothing the winner(s) do not already cover
             start = min(candidate.start, *(a.start for a in group))

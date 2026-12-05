@@ -34,7 +34,7 @@ localscrub is maintained by one person on a best-effort basis.
 | older releases | no, please upgrade first |
 
 The API is pre-1.0 and can change between minor versions. Changes are listed
-in [ROADMAP.md](ROADMAP.md). Python 3.12 and later are supported.
+in [CHANGELOG.md](CHANGELOG.md). Python 3.12 and later are supported.
 
 ## What support does not cover
 
@@ -58,11 +58,13 @@ Report these **in private**, not in a public issue:
 - input text that appears in the audit log, or leaves the machine;
 - any issue that you cannot show without real personal data.
 
-Send the report by email to the maintainer address listed under `authors`
-in [pyproject.toml](pyproject.toml). Include the version, the configuration
+Use GitHub private vulnerability reporting (the repository's
+[Security tab](https://github.com/valbarov/localscrub/security)), or send the
+report by email to the maintainer address listed under `authors` in
+[pyproject.toml](pyproject.toml). Include the version, the configuration
 and a synthetic reproduction if one is possible. You will get an
 acknowledgement, and a fix or a public note will follow once the report is
-confirmed.
+confirmed. [SECURITY.md](SECURITY.md) lists what counts as a vulnerability.
 
 ## Governance
 
@@ -71,5 +73,7 @@ confirmed.
 - Design decisions that change behavior are written down as decision records
   in [docs/decisions/](docs/decisions/) before or with the change.
 - Direction and non-goals are in [ROADMAP.md](ROADMAP.md).
-- Releases are tagged in Git and published to PyPI by the maintainer.
+- Releases are tagged in Git by the maintainer. The tag starts the release
+  workflow, which builds the package, creates the GitHub release and
+  publishes to PyPI.
 - Regular contributors may be invited to become co-maintainers.

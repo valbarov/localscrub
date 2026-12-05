@@ -98,9 +98,7 @@ def map_label(span: dict[str, object], before: str = "") -> str | None:
     raise ValueError(f"unmapped MedDeID label: {label!r}")
 
 
-def main(
-    src: Path, dst: Path, locale: str | None = None, strip_titles: bool = False
-) -> None:
+def main(src: Path, dst: Path, locale: str | None = None, strip_titles: bool = False) -> None:
     kept: Counter[str] = Counter()
     dropped: Counter[str] = Counter()
     dst.parent.mkdir(parents=True, exist_ok=True)
