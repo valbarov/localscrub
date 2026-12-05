@@ -1,10 +1,12 @@
 """SFT dataset builder for the stage-2 LoRA fine-tune recipe.
 
-Each example pairs the *exact* prompt stage 2 sends at inference — built by
+Each example pairs the *exact* prompt stage 2 builds at inference — built by
 running stage 1 on the note, escalation hints included — with the gold
-answer serialized in the extractor's reply format. The tuned model therefore
-trains on the precise input distribution it will serve, and its outputs
-parse with the same salvage-tolerant parser.
+answer serialized in the extractor's reply format. (At inference the hints
+go only to a second call, for flagged spans the first reply did not cover;
+see :class:`~localscrub.stage2.LlmExtractor`.) The tuned model therefore
+trains on the prompt format it will serve, and its outputs parse with the
+same salvage-tolerant parser.
 
 Training data is synthetic-only (ROADMAP non-goal: no real PHI, ever) and
 should use seeds disjoint from evaluation seeds. Template overlap makes

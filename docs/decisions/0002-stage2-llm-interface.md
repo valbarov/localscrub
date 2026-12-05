@@ -2,7 +2,8 @@
 
 - **Status:** accepted (amended 2026-08-16: containment supersedes;
   amended 2026-12-04: partial overlap merges; amended 2026-12-04: tolerant
-  snippet matching; amended 2026-12-04: long notes in windows)
+  snippet matching; amended 2026-12-04: long notes in windows; amended
+  2026-12-05: flagged spans in a second call)
 - **Date:** 2026-07-28
 
 ## Context
@@ -96,7 +97,8 @@ default (pessimistic: English clinical prose is near 4) and the full
 Ollama cut or shift the context. With the defaults a window holds 6,492
 characters, less each flagged span's prompt line (about 60 characters); a
 note that fits is one call with exactly the old prompt, so results on such
-notes do not change. A longer note is cut at paragraph, line or word
+notes do not change (the 2026-12-05 amendment below moves the flagged
+spans to a second call). A longer note is cut at paragraph, line or word
 boundaries, never inside a flagged span, with windows overlapping by up to
 400 characters so an identifier at a cut is seen whole in one window. A
 flagged span goes to each window that holds it whole, with offsets relative
@@ -116,6 +118,48 @@ budget alone and keeps the salvage parser. Cost: N windows are N model
 calls; `last_stats` counts windows and calls, and `localscrub scrub --llm`
 prints one stderr line when a note took more than one window. Every note in
 the published corpora is under 3,800 characters, so one window each.
+
+**Amendment (2026-12-05) — flagged spans in a second call.** Stage 1's
+escalations went into the one stage-2 prompt, in a block that asks the
+model to include each flagged span that is an identifier. Since a stage-1
+change of 2026-12-01, a name in a header field (`Patient: Jane Roe`) is
+found at low confidence and escalated, so most notes carry such a block.
+With the block in the prompt, qwen3:14b (temperature 0) confirmed the
+flagged name and stopped listing other names, mostly the clinician's
+signature at the end of the note. On 50 synthetic notes, 142 of 142 gold
+names were fully redacted with the prompt without the block, and 133 of 142
+with it. Rewording the block or moving it inside the prompt did not fix it
+(137, 138 and 122 of 142 in four variants). Now `LlmExtractor.extract`
+reads the note first with no flagged spans in the prompt, in the windows
+above; for a note that fits one prompt that is `extraction_prompt(text)`.
+A flagged span is covered when a span located from that first reply
+overlaps it, the rule `apply_stage2` confirms an escalation by. Only if
+some flagged spans are left uncovered, a second pass lists just those, in
+the same prompt as before (`extraction_prompt(window, hints)`, offsets
+relative to the window, hint lines counted in the budget, no cut inside a
+flagged span), and reads only the windows that hold one; for a short note
+that is one more call with the whole note. A window that does not fit is
+split as above in either pass. The result is the union of both passes,
+through the same snippet search. Where two located snippets overlap, the
+one inside the other is dropped as before; two that overlap only in part
+now merge into their union, typed by the longer one (before, the shorter
+was dropped whole, with the characters only it covered), so the second
+pass cannot take a character away from the first. Measured with this
+implementation on the same 50 notes: 142 of 142 names, relaxed recall 1.00,
+strict F1 0.913 (0.895 before), and 50 calls for 50 notes, because the
+first replies covered all 61 flagged spans. On the MTSamples benchmark (100
+notes) redaction recall stayed at 0.960, all 235 names were fully redacted
+(234 before), and 4 notes needed a second call for 5 of 155 flagged spans
+(108 calls in place of 100); without the block the model returned more
+spans outside the injected gold set, so the lower-bound relaxed precision
+fell from 0.82 to 0.75. Cost: one extra call per
+window that holds a flagged span the first reply did not cover, and none
+otherwise; `last_stats` counts the flagged spans (`flagged`) and those
+asked again (`rechecked`), and `calls` counts both passes. What stays
+true: the second pass can only add spans, so stage 2 is still additive;
+a failed call in either pass is an `OllamaError` (fail-closed); and an
+escalation that neither pass covers stays escalated and redacted, since
+silence never unredacts anything.
 
 ## Rationale
 
@@ -145,6 +189,8 @@ the published corpora is under 3,800 characters, so one window each.
   read in overlapping windows, one call each, and each window has only its
   own text as context (amendment "long notes in windows"; chunking was
   first deferred until an input longer than a model context showed up).
+  A flagged span the first reply did not cover costs one more call for
+  each window that holds it (amendment "flagged spans in a second call").
 - The backend seam is `analyzer.Stage2` (a Protocol) and `llm.OllamaClient`;
   vLLM/Bedrock adapters implement the same `generate` shape later without
   touching the merge.

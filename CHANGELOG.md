@@ -7,6 +7,37 @@ version can change behavior.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-05
+
+### Fixed
+
+- **(behavior change)** `--llm` without `--ner` missed names in 0.3.0 that
+  0.2.1 found, mostly the clinician's signature at the end of a note. The
+  cause: since 0.3.0, stage 1 escalates a name in a header field
+  (`Patient: ...`), so most notes sent the model a list of flagged spans,
+  and with that list in the prompt the model confirmed the flagged name and
+  stopped listing other names. Now stage 2 asks first with no flagged spans,
+  and asks about flagged spans in a second call only for those the first
+  reply did not cover, reading only the windows that hold one. The result
+  is the union of both calls. Measured with qwen3:14b: on 50 synthetic
+  notes, 142 of 142 names are fully redacted (133 of 142 in 0.3.0), relaxed
+  recall is 1.00 (0.98), strict F1 0.913 (0.895) and redaction recall 0.940
+  (0.923), with 50 calls for 50 notes, because the first replies covered
+  every flagged span. On the MTSamples benchmark (100 notes), redaction
+  recall is unchanged at 0.960 and all 235 names are fully redacted (234 in
+  0.3.0), with 108 calls in place of 100. The cost there: without the list
+  the model returns more spans that are not in the injected gold set (mostly
+  dates and names of the original transcripts), so the lower-bound relaxed
+  precision falls from 0.82 to 0.75 and strict F1 from 0.82 to 0.78. The
+  second call costs one more model call per window that holds an uncovered
+  flagged span.
+  `LlmExtractor.last_stats` has two new counts, `flagged` and `rechecked`,
+  and `calls` counts both calls.
+- **(behavior change)** Two stage-2 snippets that overlap only in part are
+  redacted as their union, typed by the longer one. Before, the extractor
+  dropped the shorter snippet whole, so the characters only it covered
+  stayed in the text. A snippet inside a longer one is still dropped.
+
 ## [0.3.0] - 2026-12-04
 
 Entries marked **(behavior change)** can change the output, the exit code or
@@ -173,7 +204,8 @@ First release.
 - Evaluation harness with per-entity precision, recall and redaction recall,
   and the quickstart, threat model and benchmark docs.
 
-[Unreleased]: https://github.com/valbarov/localscrub/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/valbarov/localscrub/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/valbarov/localscrub/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/valbarov/localscrub/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/valbarov/localscrub/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/valbarov/localscrub/compare/v0.1.0...v0.2.0

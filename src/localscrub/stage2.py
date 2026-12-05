@@ -10,7 +10,9 @@ parameter, so a malformed reply is an error, not a parse gamble. Snippets
 that occur nowhere, and malformed items, are counted on
 :attr:`LlmExtractor.last_stats` (counts only, no text). A note too long for
 one prompt is read in overlapping windows, never cut silently
-(:class:`LlmExtractor`).
+(:class:`LlmExtractor`). Stage 1's flagged spans are not in the first
+prompt: only those the first reply did not cover are asked about, in a
+second call.
 
 The stage-2 contract is additive and fail-closed:
 
@@ -105,10 +107,11 @@ def _flagged_line(esc: Escalation) -> str:
 def extraction_prompt(text: str, escalations: Sequence[Escalation] = ()) -> str:
     """The stage-2 prompt for ``text`` — also the SFT training prompt.
 
-    Fine-tuning trains on exactly what inference sends (including stage-1
-    escalation hints), so the tuned model never sees a distribution shift.
-    A long note is sent in windows (:class:`LlmExtractor`); each window is
-    ``text`` here, with escalation offsets relative to it.
+    Fine-tuning trains on this prompt (including stage-1 escalation hints).
+    :class:`LlmExtractor` sends it first with no escalations, then again
+    with only the flagged spans the first reply did not cover. A long note
+    is sent in windows; each window is ``text`` here, with escalation
+    offsets relative to it.
     """
     flagged = ""
     if escalations:
@@ -382,18 +385,46 @@ class _Haystack:
         return self._origin[start], self._origin[end - 1] + 1
 
 
+def _accepted(candidates: Sequence[Entity], text: str) -> tuple[Entity, ...]:
+    """``candidates`` as non-overlapping spans of ``text``, sorted by start.
+
+    A span inside a longer one is dropped ("Alma Quimby" over "Quimby").
+    Spans that overlap only in part merge into their union, typed by the
+    longest of them: no character that any candidate covered is left out,
+    so a second pass can only add to the first.
+    """
+    merged: list[tuple[int, int, Entity]] = []  # start, end, longest member
+    for candidate in sorted(candidates, key=lambda e: (e.start, -e.end)):
+        if merged and candidate.start < merged[-1][1]:
+            start, end, longest = merged[-1]
+            if candidate.end - candidate.start > longest.end - longest.start:
+                longest = candidate
+            merged[-1] = (start, max(end, candidate.end), longest)
+        else:
+            merged.append((candidate.start, candidate.end, candidate))
+    return tuple(
+        longest
+        if (longest.start, longest.end) == (start, end)
+        else replace(longest, start=start, end=end, text=text[start:end])
+        for start, end, longest in merged
+    )
+
+
 @dataclass(frozen=True)
 class ExtractionStats:
     """Counts from one :meth:`LlmExtractor.extract` call; never any text.
 
-    Item counts are summed over all windows. ``unmatched`` items had a valid
-    type and snippet that occurs nowhere in the note (the model paraphrased
-    or normalized it), so nothing was redacted for them. ``invalid`` items
-    were not objects, had an unknown or disallowed type, or a non-string or
-    blank ``text``. ``windows`` is how many windows the note was read in
-    (1 for a note that fits one prompt); ``calls`` is how many model calls
-    that took, including calls whose reply was cut or whose prompt
-    overflowed and were redone as smaller windows.
+    Item counts are summed over all windows of both passes. ``unmatched``
+    items had a valid type and snippet that occurs nowhere in the note (the
+    model paraphrased or normalized it), so nothing was redacted for them.
+    ``invalid`` items were not objects, had an unknown or disallowed type,
+    or a non-string or blank ``text``. ``windows`` is how many windows the
+    first pass read the note in (1 for a note that fits one prompt);
+    ``calls`` is how many model calls both passes took, including calls
+    whose reply was cut or whose prompt overflowed and were redone as
+    smaller windows. ``flagged`` is how many stage-1 flagged spans were
+    passed in; ``rechecked`` is how many of them the first pass did not
+    cover, so the second pass asked about them.
     """
 
     items: int
@@ -402,6 +433,8 @@ class ExtractionStats:
     invalid: int
     windows: int = 1
     calls: int = 1
+    flagged: int = 0
+    rechecked: int = 0
 
 
 class LlmExtractor:
@@ -418,12 +451,20 @@ class LlmExtractor:
     leaves room for the longest reply and Ollama never has to cut or shift
     the context. ``chars_per_token`` is pessimistic on purpose: English
     clinical prose runs near 4 characters per token, dense IDs, numbers and
-    non-Latin text nearer 1-2. The flagged-span lines a window carries count
-    against the same budget. With the defaults (num_ctx 8192, num_predict
+    non-Latin text nearer 1-2. With the defaults (num_ctx 8192, num_predict
     4096, 2.0 characters per token; the prompt overhead is 1,571 characters)
-    a window holds 6,492 characters, so a note up to that length (less about
-    60 characters per flagged span) is one call with exactly the prompt a
-    single-call extractor sends.
+    a window holds 6,492 characters, so a note up to that length is one call
+    with the prompt :func:`extraction_prompt` builds for it.
+
+    Stage 1's flagged spans are not in that first pass: with them in the
+    prompt, a model tends to confirm the flagged span and stop listing
+    other names (ADR 0002, amendment "flagged spans in a second call"). A
+    flagged span is covered when a span located from the first pass
+    overlaps it, the rule :func:`~localscrub.analyzer.apply_stage2`
+    confirms an escalation by. The spans left uncovered are listed in a
+    second pass, which reads only the windows that hold one; their prompt
+    lines count against the window budget, and no cut falls inside one.
+    The result is the union of both passes.
 
     When the server reports that a reply stopped at the token limit, or that
     the prompt took more tokens than the reply reserve leaves (see
@@ -475,10 +516,13 @@ class LlmExtractor:
     def extract(self, text: str, escalations: Sequence[Escalation] = ()) -> tuple[Entity, ...]:
         """All LLM-found identifier spans in ``text``, sorted, non-overlapping.
 
-        Items the model returned but that produced no span are counted on
-        :attr:`last_stats`. Every snippet, from any window, is searched in
-        the whole note, so a name found in one window is also redacted where
-        it recurs in the others, as with a single call.
+        The note is read once with no flagged spans in the prompt, then once
+        more, only where needed, with the flagged spans that pass did not
+        cover (see the class docstring). Items the model returned but that
+        produced no span are counted on :attr:`last_stats`. Every snippet,
+        from any window of either pass, is searched in the whole note, so a
+        name found in one window is also redacted where it recurs in the
+        others, as with a single call.
         """
         self.last_stats = None
         budget = self.window_chars
@@ -488,18 +532,70 @@ class LlmExtractor:
                 f"the {self.num_predict}-token reply reserve (minimum {_MIN_WINDOW_CHARS}); "
                 "raise num_ctx"
             )
-        hints = tuple(escalations)
-        windows = _plan_windows(text, 0, len(text), budget, hints, self.overlap_chars)
+        flagged = tuple(escalations)
         replies: list[list[object]] = []  # parsed items, one list per window read
         calls = [0]
+        self._read_note(text, budget, (), replies, calls)
+        windows = len(replies)
+        haystack = _Haystack(text)
+        found: dict[str, list[tuple[int, int]] | None] = {}
+        items = [item for window_items in replies for item in window_items]
+        candidates, counts = self._locate(haystack, items, found)
+
+        # Covered: the same overlap rule apply_stage2 confirms an escalation by.
+        first = _accepted(candidates, text)
+        uncovered = tuple(
+            h for h in flagged if not any(e.start < h.end and h.start < e.end for e in first)
+        )
+        if uncovered:
+            replies = []
+            self._read_note(text, budget, uncovered, replies, calls)
+            items = [item for window_items in replies for item in window_items]
+            more, more_counts = self._locate(haystack, items, found)
+            candidates.extend(more)
+            counts = [a + b for a, b in zip(counts, more_counts, strict=True)]
+        self.last_stats = ExtractionStats(
+            *counts,
+            windows=windows,
+            calls=calls[0],
+            flagged=len(flagged),
+            rechecked=len(uncovered),
+        )
+        return _accepted(candidates, text)
+
+    def _read_note(
+        self,
+        text: str,
+        budget: int,
+        hints: Sequence[Escalation],
+        replies: list[list[object]],
+        calls: list[int],
+    ) -> None:
+        """Read ``text`` in windows of ``budget`` characters, listing ``hints`` in their prompts.
+
+        With hints (the second pass), a window that holds none is not read.
+        """
+        windows = _plan_windows(text, 0, len(text), budget, hints, self.overlap_chars)
         for (start, end), window_hints in zip(
             windows, _assign_hints(text, windows, hints), strict=True
         ):
+            if hints and not window_hints:
+                continue
             self._read_window(text, start, end, window_hints, 0, replies, calls)
-        items = [item for window_items in replies for item in window_items]
 
-        haystack = _Haystack(text)
-        found: dict[str, list[tuple[int, int]] | None] = {}  # one search per distinct snippet
+    def _locate(
+        self,
+        haystack: _Haystack,
+        items: Sequence[object],
+        found: dict[str, list[tuple[int, int]] | None],
+    ) -> tuple[list[Entity], list[int]]:
+        """Every span the ``items`` locate in the note, and the four item counts.
+
+        The counts are ``[items, located, unmatched, invalid]``, as on
+        :class:`ExtractionStats`. ``found`` caches one search per distinct
+        snippet across both passes.
+        """
+        text = haystack.text
         candidates: list[Entity] = []
         located = unmatched = invalid = 0
         for item in items:
@@ -528,18 +624,7 @@ class LlmExtractor:
                 )
                 for start, end in spans
             )
-        self.last_stats = ExtractionStats(
-            len(items), located, unmatched, invalid, windows=len(replies), calls=calls[0]
-        )
-
-        # Longer snippet wins overlaps ("Alma Quimby" over "Quimby").
-        candidates.sort(key=lambda e: (e.start - e.end, e.start))
-        accepted: list[Entity] = []
-        for candidate in candidates:
-            if not any(candidate.start < a.end and a.start < candidate.end for a in accepted):
-                accepted.append(candidate)
-        accepted.sort(key=lambda e: e.start)
-        return tuple(accepted)
+        return candidates, [len(items), located, unmatched, invalid]
 
     def _read_window(
         self,
@@ -576,6 +661,8 @@ class LlmExtractor:
         budget = (size + sum(_hint_cost(h) for h in hints) + 1) // 2 + overlap
         windows = _plan_windows(text, start, end, budget, hints, overlap)
         for (s, e), window_hints in zip(windows, _assign_hints(text, windows, hints), strict=True):
+            if hints and not window_hints:
+                continue  # second pass: nothing to ask in this part
             self._read_window(text, s, e, window_hints, depth + 1, replies, calls)
 
     def _overflow(self, info: object) -> str | None:

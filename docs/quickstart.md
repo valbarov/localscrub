@@ -103,10 +103,12 @@ Street"), and adjudicates every span stage 1 escalated. Detections merge
 additively — a model can never overrule or un-redact a rule hit
 ([ADR 0002](decisions/0002-stage2-llm-interface.md)).
 
-A note up to about 6,500 characters (less about 60 per span stage 1
-escalated) is one model call. A longer note is read in overlapping windows,
-one call each, so it costs more time: `stage 2: note split into 3 windows`
-on stderr tells you when that happened. No part of a note is skipped
+A note up to about 6,500 characters is one model call. A longer note is
+read in overlapping windows, one call each, so it costs more time:
+`stage 2: note split into 3 windows` on stderr tells you when that
+happened. The first call does not list the spans stage 1 escalated; if its
+reply does not cover one of them, a second call asks about the spans left
+(one more call per window that holds one). No part of a note is skipped
 silently: if Ollama reports that a window's prompt or reply did not fit,
 that window is read again in smaller pieces, and if it still does not fit,
 the run fails with exit code 1.

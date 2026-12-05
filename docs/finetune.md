@@ -12,9 +12,15 @@ Target hardware: one 16 GB consumer GPU. Results in
   annotation noise.
 - **Train on the serving distribution.** Each example's prompt is built by
   `localscrub.stage2.extraction_prompt` after actually running stage 1 on
-  the note — escalation hints included — so the tuned model sees exactly
-  what inference sends. Completions are the extractor's reply format and
-  parse with the same salvage-tolerant parser.
+  the note — escalation hints included — so the tuned model sees the
+  prompt inference sends. Completions are the extractor's reply format and
+  parse with the same salvage-tolerant parser. Since 2026-12-05 inference
+  sends that prompt in two steps: first with no escalation hints, then,
+  only for flagged spans the first reply did not cover, again with just
+  those hints (ADR 0002, amendment "flagged spans in a second call"). A
+  note with no escalations gives the same prompt as before. The adapter
+  results in [results.md](results.md) were measured with the hints in the
+  only call.
 - **Raw prompt→completion, no chat template.** Serving needs no template
   plumbing, and the format discipline the model learns is part of what the
   before/after numbers measure.
