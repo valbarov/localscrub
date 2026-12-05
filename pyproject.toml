@@ -72,6 +72,26 @@ train = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/localscrub"]
 
+# An explicit list: hatchling reads only the repo's .gitignore, so a local
+# build would otherwise pack untracked folders (drafts, tool worktrees) that
+# a global gitignore hides from git.
+[tool.hatch.build.targets.sdist]
+include = [
+  "/src",
+  "/tests",
+  "/docs",
+  "/scripts",
+  "/README.md",
+  "/LICENSE",
+  "/CHANGELOG.md",
+  "/ROADMAP.md",
+  "/CONTRIBUTING.md",
+  "/SECURITY.md",
+  "/SUPPORT.md",
+  "/pyproject.toml",
+  "/uv.lock",
+]
+
 [tool.ruff]
 line-length = 100
 src = ["src", "tests"]
