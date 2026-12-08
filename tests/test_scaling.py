@@ -153,10 +153,13 @@ def _reference_apply_stage2(result, extracted, cfg):
         hit_ids = {id(a) for a in hits}
         entities = [a for a in entities if id(a) not in hit_ids] + [merged]
     entities.sort(key=lambda e: e.start)
+    # since 0.4.1 a confirmed escalation is resolved only if fully covered
+    hidden = {i for a in entities for i in range(a.start, a.end)}
     remaining = tuple(
         esc
         for esc in result.escalations
         if not any(esc.start < e.end and e.start < esc.end for e in extracted)
+        or not set(range(esc.start, esc.end)) <= hidden
     )
     redacted, placeholders = _reference_apply_redactions(
         result.text, entities, numbered=cfg.numbered_placeholders

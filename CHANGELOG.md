@@ -7,6 +7,36 @@ version can change behavior.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-08
+
+### Added
+
+- Property-based tests of the ADR 0002 stage-2 merge contract in
+  `tests/test_merge_contract_property.py`: generated notes, stage-1 results
+  and stage-2 output (including a failed or hijacked model) must never
+  shrink the redacted set, and an escalation leaves the review queue only
+  when it is fully covered. CI runs 200 examples per test;
+  `HYPOTHESIS_PROFILE=thorough` runs 10,000. Hypothesis
+  (`hypothesis>=6.170.34`) is a new dev dependency.
+
+### Fixed
+
+- **(behavior change)** With `ScrubConfig(redact_escalated=False)`, stage 2
+  could take an escalation out of the review queue while part of it was
+  still in the output. Before, `apply_stage2` resolved an escalation when
+  any stage-2 span overlapped it, even by one character: for the escalation
+  `Alma Quimby` and the stage-2 snippet `Quimby`, only `Quimby` was
+  redacted, `Alma` stayed visible, and the escalation left
+  `result.escalations`, so no reviewer saw it. Now an escalation is
+  resolved only if the redacted entities cover every character of it;
+  otherwise it stays escalated, unchanged. Redactions and entities are the
+  same as before; only `escalations` can differ. The default config
+  (`redact_escalated=True`, and the CLI, which has no option to turn it
+  off) is not affected: stage 1 redacts every span it escalates, so a
+  confirmed escalation was already fully covered. The code now matches
+  ADR 0002, which says a confirmed escalation is covered by an entity. The
+  new property-based test found it.
+
 ## [0.4.0] - 2026-12-05
 
 ### Changed
@@ -223,7 +253,8 @@ First release.
 - Evaluation harness with per-entity precision, recall and redaction recall,
   and the quickstart, threat model and benchmark docs.
 
-[Unreleased]: https://github.com/valbarov/localscrub/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/valbarov/localscrub/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/valbarov/localscrub/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/valbarov/localscrub/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/valbarov/localscrub/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/valbarov/localscrub/compare/v0.2.1...v0.3.0

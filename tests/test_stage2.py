@@ -5,6 +5,7 @@ import re
 import pytest
 
 from localscrub.analyzer import Escalation, ScrubResult, apply_stage2, scrub
+from localscrub.config import ScrubConfig
 from localscrub.entities import Entity, EntityType, Stage
 from localscrub.evaluation import evaluate
 from localscrub.llm import GenerationInfo, OllamaError
@@ -452,6 +453,56 @@ def test_unconfirmed_escalation_stays_escalated():
     after = scrub(text, stage2=LlmExtractor(client))
     assert after.escalations == before.escalations
     assert "555-0142" not in after.redacted  # fail-closed redaction kept
+
+
+HEADER = "Patient: Alma Quimby\nSeen today."
+VISIBLE = ScrubConfig(redact_escalated=False)
+
+
+def test_partly_confirmed_escalation_stays_escalated_when_not_redacted():
+    # Regression: with redact_escalated=False the escalated name is not
+    # redacted by stage 1. Stage 2 returns only "Quimby", so "Alma" stays
+    # visible; the escalation must stay in the review queue, not be resolved
+    # because one extraction overlapped it.
+    before = scrub(HEADER, VISIBLE)
+    [esc] = before.escalations
+    assert esc.text == "Alma Quimby"
+    assert before.entities == ()
+    after = apply_stage2(before, FixedStage2(llm(HEADER, "Quimby", EntityType.NAME)), VISIBLE)
+    assert after.redacted == "Patient: Alma [NAME_1]\nSeen today."
+    assert after.escalations == before.escalations
+
+
+def test_fully_confirmed_escalation_is_resolved_when_not_redacted():
+    before = scrub(HEADER, VISIBLE)
+    after = apply_stage2(before, FixedStage2(llm(HEADER, "Alma Quimby", EntityType.NAME)), VISIBLE)
+    assert after.redacted == "Patient: [NAME_1]\nSeen today."
+    assert after.escalations == ()
+
+
+@pytest.mark.parametrize(
+    "snippets",
+    [
+        ("Alma Q", "Quimby"),  # overlapping: merged into one entity
+        ("Alma ", "Quimby"),  # back to back: two entities, no gap
+    ],
+)
+def test_stage2_spans_that_together_cover_an_escalation_resolve_it(snippets):
+    before = scrub(HEADER, VISIBLE)
+    added = [llm(HEADER, s, EntityType.NAME) for s in snippets]
+    after = apply_stage2(before, FixedStage2(*added), VISIBLE)
+    assert "Alma" not in after.redacted and "Quimby" not in after.redacted
+    assert after.escalations == ()
+
+
+def test_escalation_with_an_uncovered_character_stays_escalated():
+    # "Alma" and "Quimby" leave the space between them visible: every
+    # character must be covered for the escalation to leave the queue.
+    before = scrub(HEADER, VISIBLE)
+    added = [llm(HEADER, s, EntityType.NAME) for s in ("Alma", "Quimby")]
+    after = apply_stage2(before, FixedStage2(*added), VISIBLE)
+    assert after.redacted == "Patient: [NAME_1] [NAME_2]\nSeen today."
+    assert after.escalations == before.escalations
 
 
 def test_apply_stage2_no_extractions_returns_input():

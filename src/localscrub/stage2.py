@@ -21,8 +21,9 @@ The stage-2 contract is additive and fail-closed:
   the stage-2 span strictly contains every stage-1 entity it touches, in
   which case the fuller span supersedes the fragments (redacting more,
   never less);
-- an escalation the model **confirms** (any extraction overlapping it) is
-  resolved; one the model stays silent on **remains escalated** — a local
+- an escalation the model **confirms** (an extraction overlaps it) is
+  resolved once the merged entities cover every character of it; a partly
+  covered one, and one the model stays silent on, **remains escalated** — a local
   model's "no" is not strong enough evidence to unredact anything.
 """
 
@@ -459,9 +460,10 @@ class LlmExtractor:
     Stage 1's flagged spans are not in that first pass: with them in the
     prompt, a model tends to confirm the flagged span and stop listing
     other names (ADR 0002, amendment "flagged spans in a second call"). A
-    flagged span is covered when a span located from the first pass
-    overlaps it, the rule :func:`~localscrub.analyzer.apply_stage2`
-    confirms an escalation by. The spans left uncovered are listed in a
+    flagged span counts as covered when a span located from the first pass
+    overlaps it (:func:`~localscrub.analyzer.apply_stage2` resolves the
+    escalation only if the merged entities cover all of it; a partly
+    covered one stays escalated). The spans left uncovered are listed in a
     second pass, which reads only the windows that hold one; their prompt
     lines count against the window budget, and no cut falls inside one.
     The result is the union of both passes.
@@ -542,7 +544,8 @@ class LlmExtractor:
         items = [item for window_items in replies for item in window_items]
         candidates, counts = self._locate(haystack, items, found)
 
-        # Covered: the same overlap rule apply_stage2 confirms an escalation by.
+        # Covered: any overlap. apply_stage2 also needs full coverage to resolve
+        # the escalation, so a partly covered span stays escalated (fail-closed).
         first = _accepted(candidates, text)
         uncovered = tuple(
             h for h in flagged if not any(e.start < h.end and h.start < e.end for e in first)

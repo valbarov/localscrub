@@ -24,8 +24,10 @@ guarantees. The candidate interface designs were:
 
 Use verbatim-snippet extraction (`stage2.py`), constrained to a JSON schema
 via Ollama's `format` parameter. Merge additively in `analyzer.apply_stage2`:
-stage-1 detections win overlaps; escalations the model confirms are resolved;
-escalations the model is silent on remain escalated and redacted. Stage 2
+stage-1 detections win overlaps; an escalation the model confirms is resolved
+once the merged entities cover every character of it (since 0.4.1; a partly
+covered one stays escalated); escalations the model is silent on remain
+escalated and redacted. Stage 2
 never removes or shrinks anything stage 1 produced.
 
 **Amendment (2026-08-16) — containment supersedes.** A stage-2 span that
@@ -132,8 +134,10 @@ with it. Rewording the block or moving it inside the prompt did not fix it
 (137, 138 and 122 of 142 in four variants). Now `LlmExtractor.extract`
 reads the note first with no flagged spans in the prompt, in the windows
 above; for a note that fits one prompt that is `extraction_prompt(text)`.
-A flagged span is covered when a span located from that first reply
-overlaps it, the rule `apply_stage2` confirms an escalation by. Only if
+A flagged span counts as covered here when a span located from that first
+reply overlaps it. (Since 0.4.1, `apply_stage2` resolves an escalation only
+when the merged entities cover all of it, so a flagged span this pass
+touches only in part is not asked about again but stays escalated.) Only if
 some flagged spans are left uncovered, a second pass lists just those, in
 the same prompt as before (`extraction_prompt(window, hints)`, offsets
 relative to the window, hint lines counted in the budget, no cut inside a

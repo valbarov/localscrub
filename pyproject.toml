@@ -61,7 +61,11 @@ bench = [
     "en-core-web-lg",
     "presidio-analyzer>=2.2.364",
 ]
-dev = ["pytest>=8.0", "ruff>=0.5"]
+dev = [
+    "hypothesis>=6.170.34",
+    "pytest>=8.0",
+    "ruff>=0.5",
+]
 train = [
     "accelerate>=1.14.0",
     "datasets>=5.0.1",

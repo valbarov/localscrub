@@ -202,9 +202,10 @@ def apply_stage2(
       of the best stage-1 entity it touches ("555-0142 ext 22" over a bare
       "555-0142" stays a PHONE), so the extra characters do not leak.
 
-    Escalations the model confirmed (any extraction overlaps them) are
-    resolved; the rest stay escalated: stage-2 silence never unredacts
-    anything.
+    An escalation the model confirmed (an extraction overlaps it) is
+    resolved only if the merged entities cover every character of it; the
+    rest stay escalated: stage-2 silence never unredacts anything, and a
+    partial confirmation never takes a partly visible span out of review.
     """
     cfg = config if config is not None else ScrubConfig()
     extracted = tuple(stage2.extract(result.text, result.escalations))
@@ -247,10 +248,28 @@ def apply_stage2(
     reach: list[int] = []  # reach[k]: the furthest end among by_start[: k + 1]
     for e in by_start:
         reach.append(max(e.end, reach[-1]) if reach else e.end)
+    # A confirmed escalation is resolved only if the merged entities cover all
+    # of it (ADR 0002); otherwise part of it could be visible and out of review
+    # (redact_escalated=False). run_end[i]: where the run of back-to-back
+    # entities from entities[i] on ends; from the entity holding an
+    # escalation's first character, that run must reach the escalation's end.
+    run_end = [a.end for a in entities]
+    for i in range(len(entities) - 2, -1, -1):
+        if entities[i].end == entities[i + 1].start:
+            run_end[i] = run_end[i + 1]
+
+    def covered(esc: Escalation) -> bool:
+        if esc.start >= esc.end:
+            return True
+        i = bisect.bisect_right(starts, esc.start) - 1
+        return i >= 0 and entities[i].end > esc.start and run_end[i] >= esc.end
+
     remaining = tuple(
         esc
         for esc in result.escalations
-        if not (k := bisect.bisect_left(ex_starts, esc.end)) or reach[k - 1] <= esc.start
+        if not (k := bisect.bisect_left(ex_starts, esc.end))
+        or reach[k - 1] <= esc.start
+        or not covered(esc)
     )
     redacted, placeholders = apply_redactions(
         result.text, entities, numbered=cfg.numbered_placeholders

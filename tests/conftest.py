@@ -14,4 +14,27 @@ for documentation and testing:
 - MRNs/accounts/plan IDs: invented values
 
 No text from any clinical source, no names of real people. Ever.
+
+Hypothesis profiles
+-------------------
+Property tests run the ``ci`` profile by default (a few hundred examples per
+test, fast enough for every push). ``HYPOTHESIS_PROFILE=thorough`` runs
+10,000 examples per test for a deliberate, slow search:
+
+    HYPOTHESIS_PROFILE=thorough uv run pytest tests/test_merge_contract_property.py
 """
+
+import os
+
+from hypothesis import HealthCheck, settings
+
+settings.register_profile(
+    "ci",
+    max_examples=200,
+    # wall-clock deadlines flake on shared CI runners; perf has its own tests
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow],
+    print_blob=True,
+)
+settings.register_profile("thorough", settings.get_profile("ci"), max_examples=10_000)
+settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "ci"))
