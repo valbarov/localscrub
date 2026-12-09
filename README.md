@@ -61,7 +61,8 @@ fully redacts **99.5%** of planted identifiers on CPU, vs. **75%** for
 Presidio, the standard rules-only baseline — measured by the same harness,
 with 95% confidence intervals, reproducible locally:
 [docs/benchmark.md](docs/benchmark.md). On an external synthetic test set
-(MedDeID, seen during development), adding the local LLM raises that from 93.2% to 99.0%.
+(MedDeID, seen during development), adding the local LLM raises that from 93.2% to 99.0%;
+on a held-out MedDeID sample of 500 notes, from 94.0% to 99.2%.
 
 Deploying on real clinical text? Read the trust-boundary and residual-risk
 discussion first: [docs/threat-model.md](docs/threat-model.md).

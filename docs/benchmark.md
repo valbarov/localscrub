@@ -56,7 +56,9 @@ it masks counts toward redaction recall, and labels with no localscrub type
   CC BY 4.0; external, but seen during development: recognizer fixes in
   commits `a04ef98` and `bf7ff1a` and the stage-2 model choice in
   `9bae861` used it, so its numbers may favor localscrub; details in
-  [results.md](results.md#method)).
+  [results.md](results.md#method)); and a held-out MedDeID sample (500
+  notes never used in development, see
+  [below](#held-out-meddeid-sample-localscrub-041-2026-12-09)).
 - **Statistics**: 95% percentile bootstrap, 10,000 resamples, the note as
   the resampling unit (stratified by seed); comparisons are paired on the
   same notes.
@@ -113,6 +115,32 @@ stage 1 ≤ 0.004, stage 1 + NER 0.30–1.42 and stage 1 + OpenMed 44M
 0.23–0.68 on the CPU; stage 1 + LLM 5.0–6.7 and the cascade 6.4–7.5 on an
 RTX 5080 Laptop GPU (16 GB). Timings are rough: one laptop, some CPU runs on
 battery.
+
+## Held-out MedDeID sample (localscrub 0.4.1, 2026-12-09)
+
+The MedDeID test set above was seen during development. To check whether
+that flattered localscrub, 500 en-US notes (2,613 gold spans) were drawn
+with a fixed seed from a separate MedDeID release, the
+[English synthetic corpus](https://huggingface.co/datasets/stighellemans/meddeid-english-synthetic-corpus)
+(CC BY 4.0). No development run had used these notes. A 200-note subset
+that may have been looked at was left out, and the sample was frozen before
+any system ran. Same systems and settings, localscrub 0.4.1.
+
+| system | redaction recall [95% CI] | relaxed precision [95% CI] |
+|---|---|---|
+| Presidio | 0.546 [0.528, 0.564] | 0.397 [0.384, 0.411] |
+| OpenMed, own pipeline | 0.419 [0.401, 0.437] | 0.583 [0.571, 0.596] |
+| localscrub stage 1 | 0.590 [0.572, 0.608] | 0.997 [0.994, 0.999] |
+| localscrub stage 1 + NER | 0.940 [0.930, 0.949] | 0.959 [0.951, 0.966] |
+| localscrub stage 1 + OpenMed 44M | 0.837 [0.823, 0.851] | 0.917 [0.905, 0.927] |
+| localscrub stage 1 + LLM | 0.956 [0.948, 0.963] | 0.758 [0.721, 0.794] |
+| localscrub cascade (NER + LLM) | **0.992 [0.988, 0.995]** | 0.752 [0.718, 0.785] |
+
+The numbers match the exposed set. Held-out minus exposed redaction recall
+is +0.0014 [-0.0370, +0.0400] for stage 1, +0.0077 [-0.0117, +0.0282] for
+NER and +0.0019 [-0.0056, +0.0101] for the cascade. Every MedDeID
+conclusion below holds on the held-out sample. Paired differences and
+method: [results.md](results.md#held-out-meddeid-sample-localscrub-041-2026-12-09).
 
 ## Reading it
 

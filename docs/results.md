@@ -37,7 +37,10 @@ lists the earlier conclusions the new data corrects.
     and the label-anchored names and NER re-checks in `bf7ff1a`
     (2026-12-01) were made after runs on these 150 notes, and the
     comparison in `9bae861` (2026-12-05) that chose the stage-2 default
-    model (`phi4:14b`) used them. Its numbers may favor localscrub.
+    model (`phi4:14b`) used them. Its numbers may favor localscrub. A
+    held-out MedDeID sample of 500 notes gives the same results: full
+    cascade 0.992, NER 0.940, stage 1 0.590 (see
+    [Held-out MedDeID sample](#held-out-meddeid-sample-localscrub-041-2026-12-09)).
 - **Why seeds 1 to 5.** Seed 0 is the CLI default, used ad hoc during
   development; seed 7 generated the fine-tuning corpus; seed 42 is the seed
   every earlier result was measured and tuned on. Seeds 1 to 5 avoid all
@@ -238,7 +241,8 @@ model.
   generators and these 150 MedDeID notes, not for other institutions, note
   styles or languages. MedDeID has 150 notes, so its intervals are wide.
 - **MedDeID was seen during development** (see [Method](#method)), so it
-  is not a held-out test of localscrub.
+  is not a held-out test of localscrub. The
+  [held-out sample](#held-out-meddeid-sample-localscrub-041-2026-12-09) is.
 - **One machine, one run per system.** Timings are rough: some CPU runs
   were on battery, and the GPU slowed for about 40 minutes on 2026-12-07
   (timings only; the results are not affected).
@@ -246,6 +250,76 @@ model.
   one prompt. Other models and prompts will differ.
 - **MTSamples precision is a lower bound**, and the typed metrics leave out
   Presidio's and OpenMed's labels that have no localscrub type.
+
+## Held-out MedDeID sample (localscrub 0.4.1, 2026-12-09)
+
+**Why.** The MedDeID test set above was seen during development (see
+[Method](#method)). This sample was not.
+
+**Sample.** 500 en-US notes (2,613 gold spans) from a separate MedDeID
+release, the
+[MedDeID English synthetic corpus](https://huggingface.co/datasets/stighellemans/meddeid-english-synthetic-corpus)
+(CC BY 4.0, `data/train.jsonl`, SHA-256 `e86427e0…8ef38`, matching the
+release's checksum file).
+- `scripts/convert_meddeid.py --locale en-US` gives 3,350 notes. They share
+  no id and no text with the MedDeID test split, and no logged run had
+  scored them before.
+- A 200-note subset made on 2026-11-09 was left out, because it may have
+  been looked at.
+- 500 of the remaining 3,150 notes were drawn with seed 20261209. The
+  sample and a manifest (seed, checksums, ids, commands) were written before
+  any system ran, and no code changed afterwards.
+
+**Software.** localscrub 0.4.1, commit `44cd1f9` (0.4.1 plus a docs-only
+commit), source tree clean. Systems, settings and machine are as in
+[Method](#method); stage 2 ran 100% on the GPU with no note failing.
+
+Redaction recall and relaxed precision [95% CI], next to the
+development-exposed set:
+
+| system | redaction recall, held out (500) | relaxed precision, held out | redaction recall, MedDeID test (150, exposed) |
+|---|---|---|---|
+| `stage1` | 0.590 [0.572, 0.608] | 0.997 [0.994, 0.999] | 0.589 [0.556, 0.622] |
+| `presidio` | 0.546 [0.528, 0.564] | 0.397 [0.384, 0.411] | 0.542 [0.507, 0.578] |
+| `openmed-native` | 0.419 [0.401, 0.437] | 0.583 [0.571, 0.596] | 0.441 [0.406, 0.476] |
+| `ner` | 0.940 [0.930, 0.949] | 0.959 [0.951, 0.966] | 0.932 [0.914, 0.948] |
+| `ner-openmed` | 0.837 [0.823, 0.851] | 0.917 [0.905, 0.927] | 0.839 [0.814, 0.864] |
+| `llm` | 0.956 [0.948, 0.963] | 0.758 [0.721, 0.794] | 0.955 [0.940, 0.968] |
+| `ner-llm` | **0.992 [0.988, 0.995]** | 0.752 [0.718, 0.785] | **0.990 [0.982, 0.996]** |
+
+Paired differences in redaction recall on the held-out sample:
+
+| a − b | difference [95% CI] |
+|---|---|
+| `ner-llm` − `ner` | +0.0520 [+0.0436, +0.0611] |
+| `ner` − `llm` | -0.0165 [-0.0282, -0.0050] |
+| `ner` − `ner-openmed` | +0.1026 [+0.0906, +0.1147] |
+| `ner-openmed` − `openmed-native` | +0.4183 [+0.3987, +0.4381] |
+| `ner` − `presidio` | +0.3938 [+0.3743, +0.4134] |
+| `presidio` − `stage1` | -0.0444 [-0.0672, -0.0214] |
+| `llm` − `stage1` | +0.3659 [+0.3467, +0.3851] |
+
+- **The exposed set did not flatter localscrub.** Held out minus exposed,
+  each set resampled on its own: stage 1 +0.0014 [-0.0370, +0.0400], NER
+  +0.0077 [-0.0117, +0.0282], full cascade +0.0019 [-0.0056, +0.0101].
+  Presidio, tuned on neither set, moves by +0.0033 [-0.0371, +0.0438].
+- **Every conclusion drawn on the 150 notes holds**, with narrower
+  intervals: Presidio below stage 1, the OpenMed 44M model 10 points behind
+  the default NER, the LLM ahead of NER, and the cascade above NER. The
+  cascade again lost no span NER had removed (136 / 0).
+- **Limits.** The intervals do not rule out a small optimism on the exposed
+  set (down to -0.0370 for stage 1 and -0.0117 for NER). The held-out notes
+  come from a different release than the test split, so the two may differ
+  in how they were generated.
+
+Reproduce: the 500 ids are in
+[`docs/data/meddeid-heldout-500-ids.txt`](data/meddeid-heldout-500-ids.txt)
+and the 200 excluded ids in
+[`docs/data/meddeid-excluded-200-ids.txt`](data/meddeid-excluded-200-ids.txt).
+`scripts/meddeid_heldout.py` rebuilds `<B>/corpora/meddeid-heldout-500.jsonl`
+from the release's `data/train.jsonl`: it checks the release, conversion and
+sample checksums and redoes the seeded draw (see its docstring). Then run
+steps 3 and 4 of [How to reproduce](#how-to-reproduce) on `<B>`.
 
 ## Prompt-injection experiment (localscrub 0.4.1, 2026-12-08)
 

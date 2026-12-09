@@ -19,6 +19,8 @@ version can change behavior.
   counts, never note text. Unit tests in `tests/test_bench_spans.py`,
   `tests/test_bench_ci.py` and `tests/test_bench_injection.py`; the
   bootstrap tests skip without numpy, which comes with the `[ner]` extra.
+- `scripts/meddeid_heldout.py` and the id lists in `docs/data/` rebuild the
+  held-out MedDeID sample of 2026-12-09 from the public release.
 
 ### Changed
 
@@ -34,6 +36,14 @@ version can change behavior.
   redaction recall on all three corpora; and the NER model is ahead of the
   LLM only on the generated corpora. The older single-seed tables are kept
   as history. README and quickstart figures are updated to match.
+- Documentation: [docs/results.md](docs/results.md) and
+  [docs/benchmark.md](docs/benchmark.md) add a held-out evaluation on 0.4.1:
+  500 MedDeID en-US notes from the separate corpus release, never used in
+  development, drawn with a fixed seed and frozen before any run, on all
+  seven systems with 95% bootstrap intervals. The results match the
+  development-exposed test set (full cascade 0.992, NER 0.940, stage 1
+  0.590 redaction recall). README and quickstart quote the held-out figures
+  next to the exposed ones.
 
 ### Fixed
 
