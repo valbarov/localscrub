@@ -35,6 +35,14 @@ version can change behavior.
   LLM only on the generated corpora. The older single-seed tables are kept
   as history. README and quickstart figures are updated to match.
 
+### Fixed
+
+- Documentation: README, the quickstart, docs/benchmark.md and
+  docs/results.md described the MedDeID en-US test set (150 notes) as held
+  out from development. It was not: the recognizer fixes in `a04ef98` and
+  `bf7ff1a` and the stage-2 model choice in `9bae861` used it. The docs and
+  the `bench_ci.py` group label now say so; the numbers are unchanged.
+
 ## [0.4.1] - 2026-12-08
 
 ### Added

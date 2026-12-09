@@ -78,7 +78,7 @@ label set localscrub knows (i2b2-style, or the Nemotron-PII labels of the
 used; regex keeps the structured types. On the MTSamples benchmark the 44M
 DeBERTa-v3-small model fully redacts 100% of planted identifiers (99.5% for
 the default) with *better* name precision (≥0.91 vs ≥0.79), at about half
-the default's time per note and with no export step. On the held-out
+the default's time per note and with no export step. On the external
 MedDeID test set it misses more names, and its redaction recall is 83.9%
 against 93.2% for the default ([results.md](results.md)). Do not combine it with
 `--ner-backend onnx`: int8 quantization costs this model ~0.5–1% redaction

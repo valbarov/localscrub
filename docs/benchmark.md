@@ -53,7 +53,10 @@ it masks counts toward redaction recall, and labels with no localscrub type
 - **Corpora**: template (`localscrub synth`, seeds 1–5, 2,500 notes),
   MTSamples injection (synthetic identifiers in public transcription prose,
   seeds 1–5, 2,500 notes), MedDeID en-US test split (150 synthetic notes,
-  CC BY 4.0, held out from development).
+  CC BY 4.0; external, but seen during development: recognizer fixes in
+  commits `a04ef98` and `bf7ff1a` and the stage-2 model choice in
+  `9bae861` used it, so its numbers may favor localscrub; details in
+  [results.md](results.md#method)).
 - **Statistics**: 95% percentile bootstrap, 10,000 resamples, the note as
   the resampling unit (stratified by seed); comparisons are paired on the
   same notes.

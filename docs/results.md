@@ -32,10 +32,12 @@ lists the earlier conclusions the new data corrects.
   - *MedDeID en-US test*: the 150 en-US notes of the test split of the
     [MedDeID English synthetic benchmark](https://huggingface.co/datasets/stighellemans/meddeid-english-synthetic-benchmark)
     (CC BY 4.0), converted with `scripts/convert_meddeid.py`; 778 gold
-    spans. No rule or model was developed on it (development used files
-    from the dataset's train split). It is not blind: the same 150 notes
-    appear in the 2026-12-01 and 2026-12-05 tables below, and the
-    2026-12-05 comparison chose the stage-2 default model.
+    spans. It is external (third-party notes and gold) but was seen during
+    development: stage-1 recognizer fixes in commit `a04ef98` (2026-11-09)
+    and the label-anchored names and NER re-checks in `bf7ff1a`
+    (2026-12-01) were made after runs on these 150 notes, and the
+    comparison in `9bae861` (2026-12-05) that chose the stage-2 default
+    model (`phi4:14b`) used them. Its numbers may favor localscrub.
 - **Why seeds 1 to 5.** Seed 0 is the CLI default, used ad hoc during
   development; seed 7 generated the fine-tuning corpus; seed 42 is the seed
   every earlier result was measured and tuned on. Seeds 1 to 5 avoid all
@@ -235,6 +237,8 @@ model.
 - **The intervals cover note-sampling variation only**: for these
   generators and these 150 MedDeID notes, not for other institutions, note
   styles or languages. MedDeID has 150 notes, so its intervals are wide.
+- **MedDeID was seen during development** (see [Method](#method)), so it
+  is not a held-out test of localscrub.
 - **One machine, one run per system.** Timings are rough: some CPU runs
   were on battery, and the GPU slowed for about 40 minutes on 2026-12-07
   (timings only; the results are not affected).

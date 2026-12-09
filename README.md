@@ -60,8 +60,8 @@ medical-transcription prose (2,500 notes), localscrub with the `[ner]` extra
 fully redacts **99.5%** of planted identifiers on CPU, vs. **75%** for
 Presidio, the standard rules-only baseline — measured by the same harness,
 with 95% confidence intervals, reproducible locally:
-[docs/benchmark.md](docs/benchmark.md). On a held-out synthetic test set
-(MedDeID), adding the local LLM raises that from 93.2% to 99.0%.
+[docs/benchmark.md](docs/benchmark.md). On an external synthetic test set
+(MedDeID, seen during development), adding the local LLM raises that from 93.2% to 99.0%.
 
 Deploying on real clinical text? Read the trust-boundary and residual-risk
 discussion first: [docs/threat-model.md](docs/threat-model.md).

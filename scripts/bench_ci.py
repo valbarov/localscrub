@@ -58,7 +58,7 @@ GROUP_LABEL = {
     "mtsamples": "MTSamples injection",
     # the en-US notes of MedDeID data/test.jsonl; the dev files built from
     # train.jsonl (data/corpora/meddeid-dev-us*.jsonl) are not results
-    "meddeid-us-150": "MedDeID en-US test set (held out)",
+    "meddeid-us-150": "MedDeID en-US test set (seen during development)",
 }
 #: (a, b): report a - b
 COMPARISONS = (
