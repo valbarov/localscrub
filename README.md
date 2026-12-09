@@ -56,11 +56,12 @@ prints) and encodings: [quickstart](docs/quickstart.md#many-files-in-one-run).
 
 Current accuracy numbers (including what stage 1 honestly cannot catch yet)
 live in [docs/results.md](docs/results.md). On our benchmark of authentic
-medical-transcription prose, localscrub with the `[ner]` extra fully redacts
-**99.9%** of planted identifiers on CPU, vs. **75%** for Presidio, the
-standard rules-only baseline — measured by the same harness, reproducible
-locally: [docs/benchmark.md](docs/benchmark.md). These runs predate the
-detection fixes of 2026-12-04; a rerun is pending.
+medical-transcription prose (2,500 notes), localscrub with the `[ner]` extra
+fully redacts **99.5%** of planted identifiers on CPU, vs. **75%** for
+Presidio, the standard rules-only baseline — measured by the same harness,
+with 95% confidence intervals, reproducible locally:
+[docs/benchmark.md](docs/benchmark.md). On a held-out synthetic test set
+(MedDeID), adding the local LLM raises that from 93.2% to 99.0%.
 
 Deploying on real clinical text? Read the trust-boundary and residual-risk
 discussion first: [docs/threat-model.md](docs/threat-model.md).

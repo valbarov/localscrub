@@ -40,7 +40,8 @@ localscrub scrub note.txt --ner
 Adds `obi/deid_roberta_i2b2` — a 355M-parameter (RoBERTa-large) token
 classifier trained on the i2b2 de-identification task — for names and places,
 on CPU. On our benchmark of authentic medical-transcription prose this tier
-fully redacts **99.9%** of planted identifiers ([benchmark.md](benchmark.md)).
+fully redacts **99.5%** of planted identifiers ([benchmark.md](benchmark.md)).
+Its weak spot there is addresses (90.7% fully redacted).
 
 The first `--ner` run downloads the model (~1.4 GB) from Hugging Face into
 the usual Hugging Face cache, and says so on stderr. The weights are pinned
@@ -75,9 +76,11 @@ localscrub scrub note.txt --ner --ner-model OpenMed/OpenMed-PII-SuperClinical-Sm
 label set localscrub knows (i2b2-style, or the Nemotron-PII labels of the
 `OpenMed/OpenMed-PII-*` family, Apache-2.0). Only name and place labels are
 used; regex keeps the structured types. On the MTSamples benchmark the 44M
-DeBERTa-v3-small model matches the default's 100% redaction recall with
-*better* name precision (0.93 vs 0.81), at ~290 ms/note and 0.7 GB on CPU —
-a third of the default's cost with no export step. Do not combine it with
+DeBERTa-v3-small model fully redacts 100% of planted identifiers (99.5% for
+the default) with *better* name precision (≥0.91 vs ≥0.79), at about half
+the default's time per note and with no export step. On the held-out
+MedDeID test set it misses more names, and its redaction recall is 83.9%
+against 93.2% for the default ([results.md](results.md)). Do not combine it with
 `--ner-backend onnx`: int8 quantization costs this model ~0.5–1% redaction
 recall ([benchmark.md](benchmark.md)). Python: `NerRecognizer(model=...)`,
 or `label_map=` for a label set localscrub does not know.

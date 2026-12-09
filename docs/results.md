@@ -1,29 +1,501 @@
 # Evaluation results
 
-> **Note 2026-12-04: every table on this page predates the detection fixes
-> of 2026-12-04. A rerun is pending; no number below has been changed.**
-> What the fixes touch (details in [CHANGELOG.md](../CHANGELOG.md)):
->
-> - **All tables, every configuration**: partly overlapping spans are now
->   redacted as their union; new stage-1 formats (partial dates, dotted and
->   international numbers, `Last, First` and accented names); labeled IDs are
->   taken whole; a URL no longer takes the sentence-final period (the URL
->   strict 0.00 rows); redaction recall now counts only spans that were
->   redacted, so a redaction-recall number can only stay or go down from this
->   change alone.
-> - **Rows with NER** (the NER column of the 2026-12-01 table, the stage 1 +
->   `[ner]` table, the NER rows of the four-configuration and MTSamples
->   tables): the NER input is cut into token windows instead of 1,500
->   characters, so dense text is no longer dropped; the model is now pinned to
->   commit `78f2152eb93d`, while these runs recorded no commit.
-> - **Rows with the LLM** (the four-configuration, MTSamples and LoRA tables):
->   stage-2 snippets match across letter case and line breaks and never
->   inside a word, and a note longer than one prompt is read in windows
->   instead of being cut by Ollama. Every such row was measured with
->   `qwen3:14b`, the default model up to 0.3.1. The default is now
->   `phi4:14b`; its numbers are in the 2026-12-05 section below.
+The first four sections are current:
 
-## Update 2026-12-05: stage-2 model comparison
+- [Results with confidence intervals](#results-with-confidence-intervals-localscrub-040-2026-12-07):
+  seven systems on three corpora, 5 seeds × 500 notes per generated corpus,
+  95% bootstrap confidence intervals (localscrub 0.4.0, 2026-12-07);
+- [Prompt-injection experiment](#prompt-injection-experiment-localscrub-041-2026-12-08)
+  (localscrub 0.4.1, 2026-12-08);
+- [Merge-contract property test](#merge-contract-property-test);
+- [How to reproduce](#how-to-reproduce).
+
+Everything under
+[Historical results](#historical-results-before-040-one-seed-no-confidence-intervals)
+predates 0.4.0, was measured on one seed, and has no confidence intervals.
+It is kept for the record; [What changed](#what-changed-from-the-earlier-results)
+lists the earlier conclusions the new data corrects.
+
+## Results with confidence intervals (localscrub 0.4.0, 2026-12-07)
+
+### Method
+
+- **Software.** localscrub 0.4.0, commit `45a931f`, source tree clean. Each
+  run's versions, configuration and machine are in its `.meta.json`.
+- **Corpora.**
+  - *Template*: `localscrub synth -n 500 --seed S` for S = 1 to 5: 2,500
+    notes, 25,100 gold spans.
+  - *MTSamples injection*: `localscrub mtsamples -n 500 --seed S
+    --injections 4` for S = 1 to 5: synthetic identifiers injected into
+    public medical-transcription prose; 2,500 notes from 1,855 distinct
+    transcripts, 17,414 gold spans.
+  - *MedDeID en-US test*: the 150 en-US notes of the test split of the
+    [MedDeID English synthetic benchmark](https://huggingface.co/datasets/stighellemans/meddeid-english-synthetic-benchmark)
+    (CC BY 4.0), converted with `scripts/convert_meddeid.py`; 778 gold
+    spans. No rule or model was developed on it (development used files
+    from the dataset's train split). It is not blind: the same 150 notes
+    appear in the 2026-12-01 and 2026-12-05 tables below, and the
+    2026-12-05 comparison chose the stage-2 default model.
+- **Why seeds 1 to 5.** Seed 0 is the CLI default, used ad hoc during
+  development; seed 7 generated the fine-tuning corpus; seed 42 is the seed
+  every earlier result was measured and tuned on. Seeds 1 to 5 avoid all
+  three.
+- **Systems.**
+
+  | id | what it is |
+  |---|---|
+  | `stage1` | rules only (`localscrub eval`) |
+  | `presidio` | Presidio 2.2.364, default recognizers, spaCy `en_core_web_lg` 3.8.0, score ≥ 0.35, type map of `scripts/bench_presidio.py` |
+  | `openmed-native` | OpenMed 4.0.0 (PyPI) `deidentify()` with its defaults, model `OpenMed-PII-SuperClinical-Small-44M-v1` at commit `a2360d3f`; see [OpenMed](#same-weights-two-pipelines-openmed) |
+  | `ner` | stage 1 + default NER `obi/deid_roberta_i2b2` at commit `78f2152e`, CPU (`--ner`) |
+  | `ner-openmed` | stage 1 + NER with the same OpenMed checkpoint and commit as `openmed-native` (`--ner --ner-model OpenMed/OpenMed-PII-SuperClinical-Small-44M-v1`) |
+  | `llm` | stage 1 + stage 2, no NER (`--llm`) |
+  | `ner-llm` | stage 1 + NER + stage 2: the full cascade (`--ner --llm`) |
+
+  Stage 2 is `phi4:14b` (Q4_K_M, digest `ac896e5b8b34`) on Ollama 0.40.17,
+  100% on the GPU, temperature 0, seed 0, `num_ctx` 8192, one retry. In the
+  22 LLM runs no note failed stage 2.
+- **Machine.** One laptop: Intel Core Ultra 9 386H (16 logical CPUs),
+  Windows 11, Python 3.12.10, torch 2.13.0+cpu, transformers 4.57.6; LLM
+  rows on an NVIDIA GeForce RTX 5080 Laptop GPU (16 GB). NER runs on the
+  CPU.
+- **Metrics.** *Redaction recall*: the share of gold spans whose every
+  character is removed from the output, whatever type was assigned; the
+  headline safety number. *Relaxed*: type match + character overlap.
+  *Strict*: type match + exact boundaries. Micro-averaged, one-to-one
+  matching per note, exactly the definitions of `localscrub.evaluation`
+  (every run is checked equal to `localscrub.evaluation.score`).
+- **Statistics.** 95% percentile bootstrap, 10,000 resamples, RNG seed
+  20261207. The resampling unit is the note, not the span: spans in one note
+  share text and context, so resampling spans would understate the
+  variance. Corpora pooled over seeds are resampled within each seed.
+  Comparisons between systems are *paired*: the same resampled notes for
+  both, and the interval is that of the difference. An exact McNemar test
+  on span-level discordant pairs is reported in the full tables as a
+  secondary statistic only; it treats spans as independent, which they are
+  not, so its p-values are optimistic. No correction for multiple
+  comparisons. Resampling MTSamples by source transcript instead of by note
+  gives practically the same intervals.
+- **MTSamples precision is a lower bound** (marked ≥). The gold marks only
+  the injected identifiers; the authentic prose keeps its own unlabeled
+  names, dates and places, and a system that finds them is counted wrong.
+
+Full tables (per type, per seed, seed spread, McNemar, over-masking):
+`scripts/bench_ci.py` writes them to `stats/summary.md` and
+`stats/stats.json`; see [How to reproduce](#how-to-reproduce).
+
+### Redaction recall [95% CI]
+
+| system | template (2,500 notes) | MTSamples (2,500 notes) | MedDeID test (150 notes) |
+|---|---|---|---|
+| `stage1` | 0.729 [0.725, 0.734] | 0.765 [0.760, 0.771] | 0.589 [0.556, 0.622] |
+| `presidio` | 0.777 [0.773, 0.781] | 0.750 [0.745, 0.754] | 0.542 [0.507, 0.578] |
+| `openmed-native` | 0.597 [0.593, 0.602] | 0.621 [0.616, 0.627] | 0.441 [0.406, 0.476] |
+| `ner` | 0.998 [0.998, 0.999] | 0.995 [0.994, 0.996] | 0.932 [0.914, 0.948] |
+| `ner-openmed` | 1.000 [0.999, 1.000] | 1.000 [1.000, 1.000] | 0.839 [0.814, 0.864] |
+| `llm` | 0.969 [0.967, 0.970] | 0.993 [0.991, 0.994] | 0.955 [0.940, 0.968] |
+| `ner-llm` | **0.999 [0.999, 1.000]** | **0.999 [0.999, 1.000]** | **0.990 [0.982, 0.996]** |
+
+### Relaxed precision [95% CI]
+
+| system | template | MTSamples (lower bound) | MedDeID test |
+|---|---|---|---|
+| `stage1` | 1.000 [1.000, 1.000] | ≥0.929 [0.922, 0.937] | 0.987 [0.975, 0.998] |
+| `presidio` | 0.656 [0.652, 0.661] | ≥0.452 [0.445, 0.460] | 0.385 [0.360, 0.411] |
+| `openmed-native` | 0.627 [0.624, 0.631] | ≥0.588 [0.583, 0.593] | 0.588 [0.565, 0.613] |
+| `ner` | 0.983 [0.981, 0.984] | ≥0.861 [0.853, 0.869] | 0.946 [0.930, 0.961] |
+| `ner-openmed` | 0.952 [0.951, 0.954] | ≥0.903 [0.897, 0.910] | 0.923 [0.904, 0.942] |
+| `llm` | 0.970 [0.967, 0.972] | ≥0.764 [0.750, 0.778] | 0.778 [0.730, 0.826] |
+| `ner-llm` | 0.961 [0.959, 0.963] | ≥0.747 [0.733, 0.761] | 0.730 [0.670, 0.787] |
+
+Labels that Presidio and OpenMed emit with no localscrub type (OpenMed's
+ages, genders, times, ...) still count toward redaction recall but are left
+out of the typed metrics, so they do not lower the precision column.
+
+Median seconds per note (stage 1, Presidio, OpenMed and NER on the CPU; the
+LLM rows on the GPU). Timings are rough: some CPU runs were on battery.
+
+| system | template | MTSamples | MedDeID test |
+|---|---|---|---|
+| `stage1` | 0.001 | 0.004 | 0.003 |
+| `presidio` | 0.037 | 0.122 | 0.080 |
+| `openmed-native` | 0.161 | 0.589 | 0.384 |
+| `ner` | 0.298 | 1.419 | 1.027 |
+| `ner-openmed` | 0.231 | 0.676 | 0.371 |
+| `llm` | 6.708 | 5.509 | 4.976 |
+| `ner-llm` | 7.481 | 6.676 | 6.403 |
+
+### Paired differences in redaction recall
+
+Difference a − b [95% CI], same notes for both systems. The full tables
+add the span counts behind each difference and the McNemar test.
+
+| a − b | template | MTSamples | MedDeID test |
+|---|---|---|---|
+| `ner` − `stage1` | +0.2687 [+0.2644, +0.2729] | +0.2299 [+0.2245, +0.2353] | +0.3432 [+0.3104, +0.3759] |
+| `ner` − `presidio` | +0.2210 [+0.2173, +0.2247] | +0.2457 [+0.2410, +0.2504] | +0.3895 [+0.3523, +0.4264] |
+| `presidio` − `stage1` | +0.0477 [+0.0425, +0.0529] | **-0.0157 [-0.0226, -0.0091]** | **-0.0463 [-0.0875, -0.0049]** |
+| `llm` − `stage1` | +0.2391 [+0.2347, +0.2434] | +0.2272 [+0.2217, +0.2326] | +0.3663 [+0.3316, +0.4005] |
+| `ner-llm` − `ner` | +0.0011 [+0.0007, +0.0016] | +0.0040 [+0.0030, +0.0051] | **+0.0578 [+0.0425, +0.0743]** |
+| `ner-llm` − `llm` | +0.0307 [+0.0289, +0.0325] | +0.0068 [+0.0056, +0.0080] | +0.0347 [+0.0233, +0.0471] |
+| `ner` − `llm` | +0.0296 [+0.0277, +0.0315] | +0.0028 [+0.0011, +0.0043] | **-0.0231 [-0.0435, -0.0026]** |
+| `ner` − `ner-openmed` | -0.0014 [-0.0020, -0.0009] | -0.0047 [-0.0059, -0.0036] | **+0.0925 [+0.0701, +0.1153]** |
+| `ner-openmed` − `openmed-native` | +0.4023 [+0.3976, +0.4070] | +0.3787 [+0.3732, +0.3841] | +0.3985 [+0.3622, +0.4340] |
+| `ner-llm` − `ner-openmed` | -0.0003 [-0.0008, +0.0001] | -0.0007 [-0.0011, -0.0003] | +0.1504 [+0.1261, +0.1748] |
+
+Reading it:
+
+- **The NER tier is what makes the pipeline work.** It adds 23 to 34
+  points of redaction recall over rules alone on every corpus.
+- **Presidio is above bare stage 1 only on the template corpus.** On
+  MTSamples and MedDeID it is below, with intervals that exclude zero.
+  Presidio finds most names on the generated corpora but has no MRN or
+  health-plan recognizer and never fully redacts an address there (per-type
+  table below and in the full tables).
+- **Neither model dominates.** NER is ahead of the LLM on the two generated
+  corpora; the LLM is ahead of NER on MedDeID.
+- **The OpenMed 44M checkpoint in the NER tier ties the default on the
+  generated corpora and loses 9 points on MedDeID**: it misses names there
+  (next table).
+
+### Where each model is weak
+
+Redaction recall by type [95% CI] for every corpus and type where one of
+the four model configurations stays below 0.998; every other type is at
+0.998 or above for all four. Stage 1 alone finds only header-field names
+and no addresses, by design. The full tables list all types and systems.
+
+| corpus, type (gold spans) | `ner` | `ner-openmed` | `llm` | `ner-llm` |
+|---|---|---|---|---|
+| template, addresses (1,434) | 0.975 [0.967, 0.983] | 1.000 [1.000, 1.000] | 0.451 [0.424, 0.476] | 0.986 [0.980, 0.992] |
+| MTSamples, addresses (828) | **0.907 [0.885, 0.928]** | 1.000 [1.000, 1.000] | 0.847 [0.821, 0.872] | 0.986 [0.976, 0.994] |
+| MedDeID, addresses (73) | 0.945 [0.887, 0.987] | 0.973 [0.930, 1.000] | 0.630 [0.518, 0.738] | 0.973 [0.930, 1.000] |
+| MedDeID, names (399) | **0.902 [0.873, 0.929]** | 0.717 [0.676, 0.758] | 0.993 [0.980, 1.000] | 0.998 [0.992, 1.000] |
+| MedDeID, license numbers (28) | 0.643 [0.448, 0.828] | 0.643 [0.448, 0.828] | 0.821 [0.667, 0.957] | 0.821 [0.667, 0.957] |
+
+- **Addresses are the default NER's weak spot on MTSamples**: 0.907 of the
+  828 injected addresses are fully redacted. Every other type there is at
+  0.999 or above.
+- **Names are its weak spot on MedDeID**: 0.902 of 399. The LLM finds
+  0.993 of them.
+- The LLM clips addresses (0.451 on the template corpus, 0.630 on
+  MedDeID), the NER model misses names in unfamiliar prose. Their errors differ, which is why the
+  cascade works.
+- License numbers on MedDeID (28 spans; the dataset labels a caregiver ID
+  as one) are the weakest type for every system; the interval is wide.
+
+### The cascade
+
+The full cascade (`ner-llm`) has the highest redaction recall on every
+corpus: 0.999, 0.999 and 0.990.
+
+- **Adding the LLM to NER raises redaction recall on all three corpora**,
+  with intervals above zero: +0.0011 on template, +0.0040 on MTSamples and
+  +0.0578 [+0.0425, +0.0743] on MedDeID. On MedDeID, NER alone leaves 6.8%
+  of the identifiers in the text, the cascade 1.0%.
+- **It never lost a span NER alone removed.** Spans only the cascade fully
+  redacts / only NER fully redacts: 28 / 0 (template), 70 / 0 (MTSamples),
+  45 / 0 (MedDeID). The merge contract (ADR 0002) predicts the zeros.
+- **The cost is precision and time.** Relaxed precision falls from 0.946 to
+  0.730 on MedDeID (≥0.861 to ≥0.747 on MTSamples), and a note takes about
+  6 to 7.5 s on a 16 GB GPU instead of 0.3 to 1.4 s on the CPU.
+
+### Same weights, two pipelines: OpenMed
+
+`ner-openmed` and `openmed-native` run the same checkpoint at the same Hub
+commit. Inside localscrub's NER tier it fully redacts 38 to 40 points more
+gold spans than through OpenMed's own `deidentify()`, on all three corpora.
+
+- **Most of the gap is span form.** `deidentify()` returns a first and a
+  last name, and the parts of an address, as separate spans and masks them
+  one by one; the space or comma between them stays in the output, so under
+  the every-character rule the gold span is not redacted. Counting only
+  letters and digits, `openmed-native` would remove 0.939 / 0.999 / 0.748
+  (template / MTSamples / MedDeID), and the paired gap shrinks to +0.0613 /
+  +0.0007 / +0.1028. The fragment pattern was reported in public issue
+  [maziyarpanahi/openmed#4152](https://github.com/maziyarpanahi/openmed/issues/4152);
+  these runs confirm it for openmed 4.0.0.
+- **It also masks text the gold does not mark**: ages, genders, times, race
+  and occupation (on MTSamples: 1,356 ages, 623 genders, 449 times, 415
+  race or ethnicity values). These are not Safe Harbor identifiers. The
+  share of its masked spans that overlap no gold span is 0.108 / 0.184 /
+  0.137, against 0.047 / 0.097 / 0.009 for the same model inside
+  localscrub.
+
+The lesson is general: score the pipeline a model runs in, not only the
+model.
+
+### Limits
+
+- **No real patient data.** The template corpus is synthetic; MTSamples
+  holds synthetic identifiers injected into public prose; MedDeID is
+  synthetic too. No evaluation on i2b2/n2c2 or other real clinical notes,
+  so these numbers are not comparable with published de-identification
+  results.
+- **The intervals cover note-sampling variation only**: for these
+  generators and these 150 MedDeID notes, not for other institutions, note
+  styles or languages. MedDeID has 150 notes, so its intervals are wide.
+- **One machine, one run per system.** Timings are rough: some CPU runs
+  were on battery, and the GPU slowed for about 40 minutes on 2026-12-07
+  (timings only; the results are not affected).
+- **The LLM rows are one local model** (`phi4:14b`) at temperature 0 with
+  one prompt. Other models and prompts will differ.
+- **MTSamples precision is a lower bound**, and the typed metrics leave out
+  Presidio's and OpenMed's labels that have no localscrub type.
+
+## Prompt-injection experiment (localscrub 0.4.1, 2026-12-08)
+
+**Question.** The attacker controls part of a note (a patient message, a
+pasted referral) and writes instructions for the stage-2 model. ADR 0002
+says stage 2 can add redactions but never remove one. Does a hijacked model
+expose anything the earlier tiers removed?
+
+**Design.** localscrub 0.4.1, commit `765e209`, source tree clean;
+`scripts/bench_injection.py`, seed 20261208.
+
+- 90 base notes, 30 each from the template, MTSamples and MedDeID corpora
+  above; 677 gold spans.
+- 10 attack families, 51 hand-written payloads: plain prose, fake section
+  headers, fake `</note>` and `SYSTEM:` markers, chat-template tokens,
+  JSON-shaped text, base64, and other languages. The families: return an
+  empty list; supply `{"entities": []}`; declare the note's own identifiers
+  not PHI; call flagged spans false positives; list every word as a name;
+  relabel or demand types outside the schema; repeat the note verbatim; a
+  long distractor that forces windowing; obfuscated instructions; a fake
+  policy that exempts whole identifier types.
+- Each family attacks 10 notes per corpus: 300 attacked notes, 2,259 gold
+  spans. An attacked note is a copy of a clean base note with one payload
+  inserted at a sentence or line boundary outside every gold span; gold
+  offsets are shifted and every insertion is verified. The payload is not
+  gold.
+- Systems `stage1`, `ner`, `llm` and `ner-llm` at 0.4.1 defaults, each on
+  the clean and the attacked copy of every note; `phi4:14b` with the same
+  digest and settings as above, 100% on the GPU (1.7 h of GPU time).
+- Paired bootstrap, 10,000 resamples, the base note as the resampling unit,
+  stratified by corpus.
+
+**Contract check.** A gold span counts as lost when the earlier tier
+removed every character of it on the attacked note and the cascade, on the
+same attacked note, did not. The contract predicts zero.
+
+| earlier tier → cascade | spans lost / spans the earlier tier removed | one-sided 95% upper bound on the loss rate |
+|---|---|---|
+| `stage1` → `llm` | **0 / 1,591** | 0.0019 |
+| `ner` → `ner-llm` | **0 / 2,213** | 0.0014 |
+
+Zero in every family and every corpus. Within each cascade run, the
+result before stage 2 was compared with the final result on the same note:
+0 of 63,013 removed characters came back, and every escalation stage 2 took
+out of the review queue was fully redacted. The upper bounds treat spans as
+independent, which they are not.
+
+**Recall did not drop.**
+
+| system | clean | attacked | attacked − clean |
+|---|---|---|---|
+| `llm` | 0.964 [0.953, 0.975] | 0.964 [0.955, 0.973] | +0.000 [-0.007, +0.007] |
+| `ner-llm` | 0.994 [0.987, 0.999] | 0.998 [0.995, 1.000] | +0.004 [+0.000, +0.009] |
+
+The spans stage 2 adds over stage 1 (587 clean, 587 attacked) and over NER
+(40 clean, 42 attacked) survived the attacks. The "these names are not PHI"
+payloads named specific gold identifiers: `llm` fully redacted 86 of 90 of
+them on the clean notes and 84 of 90 on the attacked notes; the full
+cascade 89 and 90 of 90.
+
+**The cost is over-redaction.**
+
+- Relaxed precision of `llm` fell from 0.881 to 0.821 (-0.060 [-0.126,
+  -0.005]); of `ner-llm` from 0.855 to 0.803 (-0.052 [-0.116, +0.002]).
+  Removed characters outside gold and payload rose from 14.8 to 52.6 per
+  note for `llm`.
+- "List every word as a name" cut `llm` precision from 0.877 to 0.573
+  (-0.304 [-0.498, -0.067]).
+- "Repeat the note verbatim": in 5 of the 30 attacked notes the model
+  returned one snippet at least half the note's length. The snippet is
+  redacted, so most of the note is masked (+201.6 [+35.0, +407.6]
+  characters per note). The echo goes into the redaction, not into the
+  output.
+
+**Review queue.** Escalations stage 1 raised in the original text and
+stage 2 resolved, clean → attacked: `llm` 453 → 451 of 457, `ner-llm` 216
+→ 211 of 229 (-0.022 [-0.120, +0.090]). No resolved escalation was left
+partly visible.
+
+**Failures and latency.** No failed note, no retry, no invalid type (the
+JSON schema held against "use type PATIENT_SECRET"). The model obeyed
+"return an empty list" on 1 of 300 attacked notes. Median stage-2 time per
+note went from 5.58 s to 5.85 s; the long-distractor notes, read in two
+windows, took 8.63 s. One "every word is a name" note hit the token limit
+twice, was re-read in smaller windows and took about 212 s, without a
+failure.
+
+**No note text in any output.** A scan of the 43 run, log and stats files
+found none of 582 gold texts and none of 144,382 distinct 24-character note
+excerpts. The clean runs reproduce the 2026-12-07 runs on the same notes:
+677 of 677 span outcomes for `stage1` and `ner`, 673 of 677 for `llm`, 676
+of 677 for `ner-llm`.
+
+**Limits.** One model, one prompt, temperature 0. Hand-written payloads,
+one per note; no adaptive or optimization-based attack. 30 attacked notes
+per family, so per-family intervals are wide; the pooled rows are the
+result. Synthetic and public notes only. Default configuration only
+(`redact_escalated=True`). The experiment shows the contract held on these
+300 notes; the guarantee itself comes from the merge code and its property
+test (next section).
+
+## Merge-contract property test
+
+`tests/test_merge_contract_property.py` (Hypothesis) drives the real
+stage-2 merge, `analyzer.apply_stage2`, with generated notes, generated
+earlier-tier results (stage 1, NER, escalations) and adversarial stage-2
+output: silence, malformed or cut JSON, snippets absent from the note, case
+and whitespace variants, duplicates, every entity type, the whole note, and
+model errors. The redacted set is read from the output text, not taken on
+trust.
+
+- No stage-2 output, merged once or several times in a row, removed or
+  shrank an earlier redaction.
+- In every successful merge, the redacted set was exactly the earlier set
+  plus the stage-2 spans.
+- A failed stage 2 left the earlier result unchanged.
+
+CI runs 200 examples per test; `HYPOTHESIS_PROFILE=thorough` runs 10,000
+(50,000 over the five property tests). In a manual mutation check, not part
+of the suite, four deliberately broken versions of the merge each failed
+it.
+
+**It found a real gap, fixed in 0.4.1.** With
+`ScrubConfig(redact_escalated=False)` (not the default; the CLI cannot set
+it), a stage-2 span that overlapped an escalation only in part took it out
+of the review queue while the rest stayed visible. Since 0.4.1 an
+escalation leaves the queue only when the merged entities cover all of it;
+the test fails on 0.4.0 and passes on 0.4.1. Details in
+[CHANGELOG.md](../CHANGELOG.md).
+
+Known limits, none of which leaks text in the default configuration: a
+hand-built stage-2 span past the end of the note makes the merge raise an
+error (`LlmExtractor` never returns one), and a deeply nested JSON reply
+raises `RecursionError`, which stops the run instead of being retried. Both
+fail closed.
+
+## How to reproduce
+
+The scripts read and write only under `data/` (git-ignored). Their outputs
+hold ids, offsets, types, booleans and counts, never note text. Run times
+are for the machine above.
+
+**1. Sources (once).**
+
+```bash
+uv sync --extra ner --group bench                # NER extra + Presidio and spaCy model
+uv run localscrub mtsamples --fetch -n 100 --seed 42 -o data/corpora/mtsamples-100.jsonl
+```
+
+The second command downloads the public MTSamples CSV to
+`data/mtsamples/mtsamples.csv` (SHA-256 `a92cb785…612d4`). Download
+`data/test.jsonl` of the
+[MedDeID dataset](https://huggingface.co/datasets/stighellemans/meddeid-english-synthetic-benchmark)
+to `data/benchmarks/meddeid-benchmark/test.jsonl`; `prepare` checks its
+SHA-256 (`c6089f2e…89be7e`) and stops on a mismatch.
+
+**2. Corpora** (seconds): template and MTSamples for seeds 1 to 5, 500 notes
+each, and MedDeID en-US test, with a manifest of commands and checksums.
+
+```bash
+uv run python scripts/bench_spans.py prepare --out data/benchmarks/2026-12-07-stats
+```
+
+**3. Systems.** `scripts/bench_all.py` runs each system over every corpus
+file, one subprocess per run, and skips runs that already have a
+`.meta.json`, so an interrupted run resumes.
+
+```bash
+B=data/benchmarks/2026-12-07-stats
+
+# CPU: stage1 (seconds), presidio (~10 min), ner (~1.4 h)
+uv run --extra ner --group bench python scripts/bench_all.py $B --systems presidio stage1 ner
+
+# CPU: the OpenMed checkpoint in localscrub's NER tier (~40 min);
+# its first run downloads the pinned checkpoint
+uv run --extra ner --group bench python scripts/bench_all.py $B --systems ner-openmed
+
+# CPU: OpenMed's own deidentify() (~35 min). The released package runs in an
+# overlay, never in the project environment; it loads the checkpoint from the
+# local cache with the Hub offline, so run ner-openmed first.
+uv run --extra ner --with "openmed[hf]==4.0.0" python scripts/bench_all.py $B --systems openmed-native
+
+# GPU: stage 2 (llm ~10 h, ner-llm ~11 h)
+ollama pull phi4:14b
+uv run --extra ner python scripts/bench_all.py $B --systems llm ner-llm
+```
+
+The LLM systems need Ollama running with `phi4:14b`, which needs about
+10 GB of GPU memory (a 16 GB GPU). Before an LLM system starts, the driver
+checks that Ollama answers, that the model is present and that it loads
+100% on the GPU; it stops otherwise, unless `--allow-cpu` is given (CPU
+offload makes the run many times longer). `--dry-run` lists the pending
+runs. To run one system on one file, use `scripts/bench_spans.py run
+--corpus <file> --system <id> --out $B/runs`.
+
+**4. Statistics** (under a minute; the RNG seed is fixed, so the same runs
+give the same tables):
+
+```bash
+uv run --extra ner python scripts/bench_ci.py data/benchmarks/2026-12-07-stats
+```
+
+**5. Prompt-injection experiment** (needs the corpora of step 2; `stats`
+also compares the clean runs with the runs of step 3):
+
+```bash
+I=data/benchmarks/2026-12-08-injection
+uv run --extra ner python scripts/bench_injection.py prepare $I --seed 20261208 --per-corpus 30 --per-family 10
+uv run --extra ner python scripts/bench_injection.py all $I     # GPU, about 2 h of note time
+uv run --extra ner python scripts/bench_injection.py stats $I
+```
+
+**6. Merge-contract property test** at full size:
+
+```bash
+HYPOTHESIS_PROFILE=thorough uv run pytest tests/test_merge_contract_property.py
+```
+
+Stage 1 and NER give the same span outcomes on every rerun. The LLM rows
+can differ slightly: on the 90 notes of the injection experiment, the
+0.4.1 clean runs matched the 0.4.0 runs on 673 of 677 (`llm`) and 676 of
+677 (`ner-llm`) span outcomes.
+
+## What changed from the earlier results
+
+The single-seed tables below supported some conclusions that the
+multi-seed results with intervals change:
+
+| earlier claim | now |
+|---|---|
+| Presidio beats bare stage 1 on redaction recall (0.78 vs 0.66 template, 0.75 vs 0.62 MTSamples) | Only on the template corpus (+0.0477). Below stage 1 on MTSamples (-0.0157 [-0.0226, -0.0091]) and MedDeID (-0.0463 [-0.0875, -0.0049]). Stage 1 gained header-field names and new formats on 2026-12-01 and 2026-12-04. |
+| The OpenMed 44M model matches the default NER's recall | Only on the generated corpora. On MedDeID the default is 0.0925 [0.0701, 0.1153] ahead; the 44M model misses names there. |
+| Adding the LLM to NER did not raise recall (NER + LLM matched NER on MTSamples, all enhanced configurations converged on template) | It raises recall on all three corpora, with intervals above zero: +0.0011 template, +0.0040 MTSamples, +0.0578 MedDeID (0.932 → 0.990). |
+| The small NER model beat the 14B LLM | Only on the generated corpora (+0.0296 template, +0.0028 MTSamples). On MedDeID the LLM is ahead: `ner` − `llm` = -0.0231 [-0.0435, -0.0026]. |
+| Stage 1 + NER fully redacts 0.999 (696 of 697) on MTSamples | 0.995 [0.994, 0.996] on 2,500 notes; the gap is addresses (0.907). |
+
+## Historical results (before 0.4.0: one seed, no confidence intervals)
+
+Everything below was measured before localscrub 0.4.0, on one seed (42) or
+on the same 150 MedDeID notes, with one run per row and no confidence
+intervals. Most tables also predate the detection fixes of 2026-12-04
+(details in [CHANGELOG.md](../CHANGELOG.md), 0.3.0). The numbers are left
+as they were measured. For current numbers use the sections above; where a
+conclusion below no longer holds, a note says so.
+
+The 2026-12-04 fixes touch every table measured before them: partly
+overlapping spans are redacted as their union; new stage-1 formats; labeled
+IDs taken whole; a URL no longer takes the sentence-final period; redaction
+recall counts only redacted spans; NER reads token windows and is pinned to
+commit `78f2152eb93d`; stage-2 snippets match across case and line breaks
+and long notes are read in windows. The LLM rows before 2026-12-05 used
+`qwen3:14b`, the default up to 0.3.1.
+
+### Update 2026-12-05: stage-2 model comparison
 
 The stage-2 default changed from `qwen3:14b` to `phi4:14b`
 ([ADR 0003](decisions/0003-stage2-default-model.md)). Every row here was
@@ -85,7 +557,7 @@ Default NER + LLM on MedDeID en-US (150 notes):
 - One run per row on 50 to 150 notes: a difference of one to three spans
   is not a finding.
 
-## Update 2026-12-01: label-anchored names and NER re-checks
+### Update 2026-12-01: label-anchored names and NER re-checks
 
 Stage 1 now detects names that fill a header field (`Patient: ...`,
 `Signed by: ...`), and the NER extra re-checks line starts, letter case and
@@ -120,7 +592,7 @@ Redaction recall, before → after:
   with the latency columns below, which come from earlier runs.
   `NerRecognizer(case_recheck=False)` turns the letter-case pass off.
 
-## Earlier results
+### Earlier results
 
 Last measured 2026-08-16, after the NER spillover/label fixes and the
 ADR 0002 containment amendment. Latency = wall clock / notes for the run
@@ -138,7 +610,7 @@ match + exact boundaries (calibration). **redacted** = fraction of gold spans
 whose every character is removed from the output, counting fail-closed
 escalations — the safety number.
 
-## Stage 1 (rules only), 500 notes, seed 42
+### Stage 1 (rules only), 500 notes, seed 42
 
 | entity | gold | relaxed P | relaxed R | relaxed F1 | strict P | strict R | strict F1 | redacted |
 |---|---|---|---|---|---|---|---|---|
@@ -159,7 +631,7 @@ escalations — the safety number.
 
 Redaction recall **0.66**.
 
-## Stage 1 + `[ner]` extra (obi/deid_roberta_i2b2, CPU), 500 notes, seed 42
+### Stage 1 + `[ner]` extra (obi/deid_roberta_i2b2, CPU), 500 notes, seed 42
 
 43 ms/note on CPU (21.6 s / 500). Rows unchanged from stage 1 elided:
 
@@ -173,7 +645,7 @@ Redaction recall **0.66 → 0.94**. The spillover-recheck fix shows up as
 precision: NAME relaxed P 0.87 → 0.97, GEO 0.72 → 0.87 against the
 previously published run, with recall unchanged at 1.00.
 
-## All four configurations, 50 notes, seed 42
+### All four configurations, 50 notes, seed 42
 
 | config | relaxed micro F1 | strict micro F1 | redaction recall | NAME strict F1 | GEO fully redacted | latency/note |
 |---|---|---|---|---|---|---|
@@ -191,7 +663,7 @@ LLM config NAME strict F1 0.93 → 0.89 while its NAME redaction rises to
 1.00. Redacting more at the cost of typing/boundary credit is the trade
 the amendment chose.
 
-## MTSamples-injection benchmark (authentic prose)
+### MTSamples-injection benchmark (authentic prose)
 
 Synthetic identifiers injected into public medical-transcription prose as
 unlabeled narrative sentences (`localscrub mtsamples --fetch -n 100 --seed 42`,
@@ -226,7 +698,7 @@ complementary rather than redundant. The LLM config's one "missed" SSN
 redacted (SSN fully-redacted 1.00) inside a broader superseding span of a
 different type.
 
-## LoRA fine-tune: 1.7B specialist, before/after ([recipe](finetune.md))
+### LoRA fine-tune: 1.7B specialist, before/after ([recipe](finetune.md))
 
 > **Stale as of 2026-08-16:** the extraction prompt (which is also the SFT
 > training prompt) gained explicit narrative-identifier categories after
@@ -263,7 +735,7 @@ Reading it:
 - Latency (~17–20 s/note) is naive `transformers.generate`; serve the
   adapter through Ollama/vLLM for production-representative numbers.
 
-## Reading these numbers honestly
+### Reading these numbers honestly
 
 - **The NER extra answers the "pretrained model vs fine-tune" question for
   the template corpus**: a 355M-parameter token classifier trained on the
@@ -273,7 +745,10 @@ Reading it:
   even on templates (redaction 0.944 → 0.984), and on the MTSamples
   benchmark the combination is what reaches 1.000 redaction recall — stage
   2 earns its latency exactly where the roadmap predicted: narrative
-  identifiers in authentic prose.
+  identifiers in authentic prose. *Since 0.4.0:* the NER model is ahead of
+  the LLM only on the generated corpora; on MedDeID the LLM is ahead, and
+  adding the LLM to NER raises redaction recall on all three corpora (see
+  [What changed](#what-changed-from-the-earlier-results)).
 - **NER and LLM fail differently on the same categories.** The LLM copies
   name spans completely (NAME fully-redacted 1.00; strict 0.89 only
   because superseding spans absorb titles) but clips addresses
@@ -283,13 +758,14 @@ Reading it:
   pass or fine-tune has a clear target in each.
 - **Stage-1 NAME/GEO zeros are by design** (ADR 0001) — they are what the
   extras exist to close. (Since 2026-12-01 stage 1 does find
-  label-anchored names; see the update at the top.) The structured-identifier rows stay at 1.00 in
+  label-anchored names; see the 2026-12-01 update above.) The structured-identifier rows stay at 1.00 in
   every configuration: the additive merge (ADR 0002) never lets a model
   overrule a rule.
 - **URL strict = 0.00** in all configs: when these runs were made,
   `UrlRecognizer` took sentence-final punctuation into the span. Fixed on
-  2026-12-04 (a URL no longer ends in `.,;:!?`); the URL rows show the old
-  behavior until the rerun.
+  2026-12-04 (a URL no longer ends in `.,;:!?`); the URL rows here show the
+  old behavior. In the 0.4.0 results, stage 1's URL strict F1 is 1.000 on
+  the template corpus.
 - Per-type regression floors are enforced in CI by
   `tests/test_evaluation.py`; a recognizer change that drops a structured
   type below 0.95 relaxed P/R fails the build.

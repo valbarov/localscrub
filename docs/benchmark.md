@@ -4,36 +4,184 @@ The comparison this project exists to win — and to report honestly where it
 doesn't. Everything here runs on one machine, on public or synthetic data,
 and is exactly reproducible.
 
-> **Note 2026-12-04: every localscrub row below predates the detection fixes
-> of 2026-12-04** (union of overlapping spans, NER token windows, new stage-1
-> formats, tolerant stage-2 matching and long-note windows, redaction recall
-> that counts only redacted spans, pinned NER model). A rerun is pending; the
-> note at the top of [results.md](results.md) says which change touches which
-> rows. The stage 1 and stage 1 + NER rows also predate the 2026-12-01
-> label-anchored names and NER re-checks: the newer, also pre-fix, numbers
-> are at the top of results.md (stage 1 redaction recall 0.716 template and
-> 0.766 MTSamples; stage 1 + NER 0.997 and 0.999). The Presidio rows are not
-> affected by these changes and were not re-run.
+Current numbers: localscrub 0.4.0, measured 2026-12-07 on 5 seeds × 500
+notes per generated corpus plus the 150-note MedDeID en-US test set, with
+95% bootstrap confidence intervals. This page is the summary; the method,
+all paired comparisons, per-type weak spots, the prompt-injection
+experiment and the exact commands are in [results.md](results.md). The
+single-seed tables this page showed before are under
+[Historical results](#historical-results-before-040-one-seed-no-confidence-intervals).
 
 ## Systems compared
 
-| system | what it is | where your data goes |
-|---|---|---|
-| **Presidio** (`presidio-analyzer` 2.2.364, default recognizers, spaCy `en_core_web_lg`, score ≥ 0.35) | the standard open-source rules-only baseline (ADR 0001: a benchmark baseline, never a runtime dependency) | stays local |
-| **localscrub stage 1** | in-house regex/dictionary/checksum recognizers, pure Python | stays local |
-| **localscrub stage 1 + NER** | + `obi/deid_roberta_i2b2`, a 355M-param (RoBERTa-large) token classifier (`[ner]` extra), CPU | stays local |
-| **localscrub stage 1 + NER (onnx)** | the same model as an int8 ONNX export via onnxruntime (`[ner-onnx]` extra, `--ner-backend onnx`), CPU | stays local |
-| **localscrub stage 1 + OpenMed 44M** | `--ner-model OpenMed/OpenMed-PII-SuperClinical-Small-44M-v1`: DeBERTa-v3-small fine-tuned on Nemotron-PII (Apache-2.0), name/place labels only, CPU | stays local |
-| **localscrub cascade (+ LLM)** | + stage-2 local LLM (Ollama, `qwen3:14b`, the default up to 0.3.1; now `phi4:14b`, see [ADR 0003](decisions/0003-stage2-default-model.md)) for narrative PHI and escalation adjudication | stays local (your GPU) |
-| **cloud de-id APIs** | commercial PHI-detection endpoints | **leaves your machine** — the text to be scrubbed is sent to the provider |
+| system | id in results.md | what it is | where your data goes |
+|---|---|---|---|
+| **Presidio** (`presidio-analyzer` 2.2.364, default recognizers, spaCy `en_core_web_lg`, score ≥ 0.35) | `presidio` | the standard open-source rules-only baseline (ADR 0001: a benchmark baseline, never a runtime dependency) | stays local |
+| **OpenMed, its own pipeline** (openmed 4.0.0 from PyPI, `deidentify()` with its defaults) | `openmed-native` | the `OpenMed-PII-SuperClinical-Small-44M-v1` checkpoint run the way an OpenMed user runs it | stays local |
+| **localscrub stage 1** | `stage1` | in-house regex/dictionary/checksum recognizers, pure Python | stays local |
+| **localscrub stage 1 + NER** | `ner` | + `obi/deid_roberta_i2b2`, a 355M-param (RoBERTa-large) token classifier (`[ner]` extra), CPU | stays local |
+| **localscrub stage 1 + OpenMed 44M** | `ner-openmed` | `--ner-model OpenMed/OpenMed-PII-SuperClinical-Small-44M-v1`: the same checkpoint and Hub commit as `openmed-native`, inside localscrub's NER tier (name and place labels only), CPU | stays local |
+| **localscrub stage 1 + LLM** | `llm` | + stage-2 local LLM (Ollama, `phi4:14b`, the default since 0.4.0, see [ADR 0003](decisions/0003-stage2-default-model.md)) | stays local (your GPU) |
+| **localscrub cascade (NER + LLM)** | `ner-llm` | stage 1 + NER + stage 2 for narrative PHI and escalation adjudication | stays local (your GPU) |
+| **localscrub stage 1 + NER (onnx)** | not in the 0.4.0 runs | the default NER model as an int8 ONNX export via onnxruntime (`[ner-onnx]` extra, `--ner-backend onnx`), CPU; historical numbers below | stays local |
+| **cloud de-id APIs** | not measured | commercial PHI-detection endpoints | **leaves your machine** — the text to be scrubbed is sent to the provider |
+
+**OpenMed is benchmarked twice, on purpose.** `ner-openmed` measures the
+checkpoint as a localscrub NER model; `openmed-native` measures it through
+OpenMed's own pipeline, with the released package in a separate overlay
+(`uv run --with "openmed[hf]==4.0.0"`), never in the project environment.
+Both load the same weights at the same commit, so the difference between
+them is the pipeline, not the model.
 
 All systems are scored by the same harness (`localscrub.evaluation.score`):
 identical one-to-one span matching, identical redaction-recall definition.
 **Redaction recall** — the fraction of gold spans whose every character is
 removed from the output — is the headline safety number; a partial detection
-that leaves half an address in the text does not count.
+that leaves half an address in the text does not count. The per-span runner
+(`scripts/bench_spans.py`) checks every run against that function.
+
+Presidio type mapping, and what its typed metrics can and cannot be blamed
+for, is documented at the top of `scripts/bench_presidio.py` (short version:
+unmapped Presidio types still get redaction credit — scoring generosity
+always leans toward the baseline, never toward us). OpenMed's labels map the
+same way (`OPENMED_TO_LOCALSCRUB` in `scripts/bench_spans.py`): everything
+it masks counts toward redaction recall, and labels with no localscrub type
+(ages, genders, times, ...) are left out of the typed metrics.
+
+## Method in short
+
+- **Corpora**: template (`localscrub synth`, seeds 1–5, 2,500 notes),
+  MTSamples injection (synthetic identifiers in public transcription prose,
+  seeds 1–5, 2,500 notes), MedDeID en-US test split (150 synthetic notes,
+  CC BY 4.0, held out from development).
+- **Statistics**: 95% percentile bootstrap, 10,000 resamples, the note as
+  the resampling unit (stratified by seed); comparisons are paired on the
+  same notes.
+- **MTSamples precision is a lower bound** for every system: the public
+  transcripts contain their own name- and date-like strings that are not in
+  the injected gold.
+- **Limits**: synthetic or injected identifiers only (MedDeID is synthetic
+  too), no i2b2/n2c2 evaluation, one machine, and one local model at
+  temperature 0 for the LLM rows. Details in
+  [results.md](results.md#limits).
 
 ## Reproduce
+
+```bash
+uv run python scripts/bench_spans.py prepare --out data/benchmarks/2026-12-07-stats
+uv run --extra ner --group bench python scripts/bench_all.py data/benchmarks/2026-12-07-stats --systems presidio stage1 ner
+uv run --extra ner --group bench python scripts/bench_all.py data/benchmarks/2026-12-07-stats --systems ner-openmed
+uv run --extra ner --with "openmed[hf]==4.0.0" python scripts/bench_all.py data/benchmarks/2026-12-07-stats --systems openmed-native
+uv run --extra ner python scripts/bench_all.py data/benchmarks/2026-12-07-stats --systems llm ner-llm   # GPU
+uv run --extra ner python scripts/bench_ci.py data/benchmarks/2026-12-07-stats
+```
+
+Sources to download first, GPU and Ollama needs, and run times:
+[results.md, How to reproduce](results.md#how-to-reproduce).
+
+## Results (localscrub 0.4.0, 2026-12-07)
+
+Redaction recall [95% CI]:
+
+| system | template (2,500 notes) | MTSamples (2,500 notes) | MedDeID test (150 notes) |
+|---|---|---|---|
+| Presidio | 0.777 [0.773, 0.781] | 0.750 [0.745, 0.754] | 0.542 [0.507, 0.578] |
+| OpenMed, own pipeline | 0.597 [0.593, 0.602] | 0.621 [0.616, 0.627] | 0.441 [0.406, 0.476] |
+| localscrub stage 1 | 0.729 [0.725, 0.734] | 0.765 [0.760, 0.771] | 0.589 [0.556, 0.622] |
+| localscrub stage 1 + NER | 0.998 [0.998, 0.999] | 0.995 [0.994, 0.996] | 0.932 [0.914, 0.948] |
+| localscrub stage 1 + OpenMed 44M | 1.000 [0.999, 1.000] | 1.000 [1.000, 1.000] | 0.839 [0.814, 0.864] |
+| localscrub stage 1 + LLM | 0.969 [0.967, 0.970] | 0.993 [0.991, 0.994] | 0.955 [0.940, 0.968] |
+| localscrub cascade (NER + LLM) | **0.999 [0.999, 1.000]** | **0.999 [0.999, 1.000]** | **0.990 [0.982, 0.996]** |
+
+Relaxed precision [95% CI] († lower bound):
+
+| system | template | MTSamples† | MedDeID test |
+|---|---|---|---|
+| Presidio | 0.656 [0.652, 0.661] | ≥0.452 [0.445, 0.460] | 0.385 [0.360, 0.411] |
+| OpenMed, own pipeline | 0.627 [0.624, 0.631] | ≥0.588 [0.583, 0.593] | 0.588 [0.565, 0.613] |
+| localscrub stage 1 | 1.000 [1.000, 1.000] | ≥0.929 [0.922, 0.937] | 0.987 [0.975, 0.998] |
+| localscrub stage 1 + NER | 0.983 [0.981, 0.984] | ≥0.861 [0.853, 0.869] | 0.946 [0.930, 0.961] |
+| localscrub stage 1 + OpenMed 44M | 0.952 [0.951, 0.954] | ≥0.903 [0.897, 0.910] | 0.923 [0.904, 0.942] |
+| localscrub stage 1 + LLM | 0.970 [0.967, 0.972] | ≥0.764 [0.750, 0.778] | 0.778 [0.730, 0.826] |
+| localscrub cascade (NER + LLM) | 0.961 [0.959, 0.963] | ≥0.747 [0.733, 0.761] | 0.730 [0.670, 0.787] |
+
+Median seconds per note: Presidio 0.04–0.12, OpenMed's pipeline 0.16–0.59,
+stage 1 ≤ 0.004, stage 1 + NER 0.30–1.42 and stage 1 + OpenMed 44M
+0.23–0.68 on the CPU; stage 1 + LLM 5.0–6.7 and the cascade 6.4–7.5 on an
+RTX 5080 Laptop GPU (16 GB). Timings are rough: one laptop, some CPU runs on
+battery.
+
+## Reading it
+
+- **Presidio is above bare stage 1 only on the template corpus** (+0.0477
+  redaction recall). On MTSamples and MedDeID it is below, with paired
+  intervals that exclude zero (-0.0157 [-0.0226, -0.0091] and -0.0463
+  [-0.0875, -0.0049]). spaCy gives it person and place names, which stage 1
+  intentionally defers to the `[ner]` extra and stage 2 (ADR 0001); stage 1
+  makes up the difference with header-field names and clinical identifiers.
+  Rules-only localscrub is still not the recommended configuration.
+- **With the NER extra, localscrub wins decisively on every corpus**:
+  +0.22 to +0.39 redaction recall over Presidio, paired on the same notes.
+  The gap is concentrated where a leak hurts:
+  - **Clinical identifiers**: Presidio has no MRN or health-plan
+    recognizer. It fully redacts 5% of MRNs and 10% of plan IDs on the
+    template corpus (1% and 13% on MTSamples), and only where another of its
+    patterns happens to overlap. localscrub fully redacts all of them in
+    every configuration.
+  - **Addresses**: Presidio fully redacted no gold address on the template
+    or MTSamples corpus (0.000), and 0.178 on MedDeID. Partial address
+    redaction is the canonical re-identification leak.
+- **Presidio's strong suit is names on the generated corpora** (0.958 and
+  0.987 fully redacted); on MedDeID it fully redacts 0.479 of names.
+- **The LLM stage raises recall on every corpus.** Added to NER it gains
+  +0.001 on template, +0.004 on MTSamples and +0.058 on MedDeID (0.932 →
+  0.990), all with intervals above zero; it never lost a span NER alone
+  removed. The NER model and the LLM miss different things (addresses for
+  the LLM, names on MedDeID for NER), and neither dominates: NER is ahead
+  on the generated corpora, the LLM on MedDeID. The cost is precision
+  (0.946 → 0.730 on MedDeID) and about 6 to 7.5 s per note on a GPU.
+- **OpenMed 44M in the NER tier ties the default on the generated corpora
+  but is 9 points behind on MedDeID** (0.839 vs 0.932): it misses names
+  there. Its name precision is higher on all three corpora.
+- **The same OpenMed weights remove 38 to 40 points more identifiers
+  inside localscrub than through OpenMed's own `deidentify()`.** Most of the
+  gap is span form: `deidentify()` masks first and last names and the parts
+  of an address separately, so the space or comma between them stays in
+  the output (public issue
+  [maziyarpanahi/openmed#4152](https://github.com/maziyarpanahi/openmed/issues/4152);
+  confirmed here for openmed 4.0.0). It also masks ages, genders, times and
+  occupations, which are not Safe Harbor identifiers.
+- **Latency**: Presidio is 8 to 13 times faster than stage 1 + NER on the
+  CPU (median per note). If its accuracy profile is acceptable for your
+  data, that is a real advantage; for clinical text the MRN and address
+  rows above say it is not.
+- **Cloud APIs**: not yet measured (requires sending the benchmark corpora to
+  each provider and an account with each). The qualitative row stands
+  regardless of the numbers: the input text crosses your trust boundary —
+  see [threat-model.md](threat-model.md).
+
+## Not yet measured
+
+- [ ] Cloud API legs (accuracy, latency, $/note) — postponed; needs provider
+      accounts and an explicit decision to send the (synthetic) corpora out.
+- [ ] i2b2/n2c2 2014 corpus for literature-comparable numbers (blocked
+      upstream, request drafted).
+- [ ] The int8 ONNX backend on the 0.4.0 corpora.
+
+## Historical results (before 0.4.0: one seed, no confidence intervals)
+
+The tables below were measured before localscrub 0.4.0: 500 template notes
+and 100 MTSamples notes, seed 42, one run per row, no confidence intervals,
+`qwen3:14b` as the stage-2 model. The localscrub rows also predate the
+detection fixes of 2026-12-04 and, for stage 1 and stage 1 + NER, the
+label-anchored names of 2026-12-01. They are kept for the record. Several
+conclusions drawn from them do not hold in the 0.4.0 results above:
+Presidio is not above bare stage 1 on MTSamples; the LLM does raise
+recall over NER; OpenMed 44M matches the default only on the generated
+corpora; stage 1 + NER is at 0.995, not 0.999, on MTSamples. The full list
+is in [results.md](results.md#what-changed-from-the-earlier-results).
+
+Made with:
 
 ```bash
 localscrub synth -n 500 --seed 42 -o data/corpora/eval.jsonl
@@ -47,12 +195,7 @@ uv run --group bench python scripts/bench_presidio.py data/corpora/eval.jsonl
 uv run --group bench python scripts/bench_presidio.py data/corpora/mtsamples-100.jsonl
 ```
 
-Presidio type mapping, and what its typed metrics can and cannot be blamed
-for, is documented at the top of `scripts/bench_presidio.py` (short version:
-unmapped Presidio types still get redaction credit — scoring generosity
-always leans toward the baseline, never toward us).
-
-## Template corpus (500 synthetic notes, seed 42)
+### Template corpus (500 synthetic notes, seed 42)
 
 | system | relaxed F1 | strict F1 | redaction recall | latency/note |
 |---|---|---|---|---|
@@ -62,7 +205,7 @@ always leans toward the baseline, never toward us).
 | localscrub stage 1 + LLM | **0.97** | 0.86 | **0.94** | 8.0 s (GPU) |
 | localscrub cascade (NER + LLM) | **0.97** | **0.85** | **0.94** | 17 s (GPU) |
 
-## MTSamples injection benchmark (authentic prose, 100 notes, seed 42)
+### MTSamples injection benchmark (authentic prose, 100 notes, seed 42)
 
 Precision is a lower bound on this benchmark for every system (the public
 transcripts contain their own name- and date-like strings not in the injected
@@ -94,56 +237,3 @@ or 0.996 (per-channel) for ~90 ms — not worth it for a safety metric, so
 OpenMed's own 55-label de-id instead of inside the cascade, the same model
 scores relaxed P 0.62: it also tags ages, genders, section headers and
 more, and splits names and addresses into fragments.
-
-## Reading it
-
-- **Presidio beats bare stage 1 on redaction recall** (0.78 vs 0.66; 0.75 vs
-  0.62). No surprise: spaCy gives it person/place names, which stage 1
-  intentionally defers to the `[ner]` extra and stage 2 (ADR 0001). Rules-only
-  localscrub is not the recommended configuration; it exists to be fast,
-  calibrated, and honest about what it cannot see.
-- **With the NER extra, localscrub wins decisively on both corpora**
-  (0.94 vs 0.78 and 0.999 vs 0.75 redaction recall) — and the gap is
-  concentrated exactly where a leak hurts:
-  - **Clinical identifiers**: Presidio has no MRN or health-plan recognizer —
-    it fully redacts 6% of MRNs and 15% of plan IDs on the template corpus
-    (2% and 14% on MTSamples), and only by accident (its UK_NHS and date
-    patterns happening to overlap). localscrub holds these at 1.00 in every
-    configuration.
-  - **Addresses**: Presidio never fully covered a single gold address on
-    either corpus (GEO fully-redacted 0.00; strict F1 0.00) — spaCy tags
-    "Dayton" but drops "412 Birch Lane". Partial address redaction is the
-    canonical re-identification leak.
-- **Presidio's strong suit is names** (NAME relaxed F1 0.94 template, strict
-  0.87 — better boundaries than our NER extra's 0.73). Its structured-type
-  rows (EMAIL, SSN, IP, credit card) are 1.00, same as ours.
-- **The LLM stage earns its keep only on real prose.** On the template
-  corpus every enhanced configuration converges at 0.94 redaction recall —
-  NER-only, LLM-only, and the full cascade are indistinguishable there, at
-  latencies spanning 184 ms to 17 s — synthetic templates hold no narrative
-  PHI the NER misses. On MTSamples the LLM alone reaches 0.967 redaction recall
-  (vs 0.62 bare) but still trails NER (0.999); NER+LLM matches NER's
-  recall (696/697 gold spans) at lower precision. Stage 2's value is the
-  narrative long tail and escalation adjudication, not bulk detection.
-- **Stage-2 latency is bimodal and its tail is real.** Typical notes take
-  ~5 s on an RTX 5080 Laptop; some notes push schema-constrained decoding
-  to the `num_predict` cap (~50 s), and one note in 500 stalled the server
-  for minutes before erroring. The eval harness retries a failed note once,
-  then scores it without stage 2 and reports it (`llm_failures`; the
-  template-500 run had exactly 1). The 17 s/note template average includes
-  that tail — the median note is far cheaper.
-- **Latency**: Presidio 14–46 ms/note; localscrub+NER 184–652 ms/note.
-  Presidio is 4–14× faster than our recommended CPU configuration — if its
-  accuracy profile is acceptable for your data, that is a real advantage;
-  for clinical text the MRN/address rows above say it is not.
-- **Cloud APIs**: not yet measured (requires sending the benchmark corpora to
-  each provider and an account with each; planned before the article). The
-  qualitative row stands regardless of the numbers: the input text crosses
-  your trust boundary — see [threat-model.md](threat-model.md).
-
-## Pending measurements
-
-- [ ] Cloud API legs (accuracy, latency, $/note) — postponed; needs provider
-      accounts and an explicit decision to send the (synthetic) corpora out.
-- [ ] i2b2/n2c2 2014 corpus for literature-comparable numbers (blocked
-      upstream, request drafted).

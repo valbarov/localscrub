@@ -7,6 +7,34 @@ version can change behavior.
 
 ## [Unreleased]
 
+### Added
+
+- The benchmark harness behind the published numbers, in `scripts/`:
+  `bench_spans.py` (prepares the corpora and runs one system over one
+  corpus, with one record per gold span and per note), `bench_all.py`
+  (resumable driver over every system and corpus, with a GPU check for the
+  LLM systems), `bench_ci.py` (note-level cluster bootstrap confidence
+  intervals and paired comparisons) and `bench_injection.py` (the
+  prompt-injection experiment). Their outputs hold ids, offsets, types and
+  counts, never note text. Unit tests in `tests/test_bench_spans.py`,
+  `tests/test_bench_ci.py` and `tests/test_bench_injection.py`; the
+  bootstrap tests skip without numpy, which comes with the `[ner]` extra.
+
+### Changed
+
+- Documentation: [docs/results.md](docs/results.md) and
+  [docs/benchmark.md](docs/benchmark.md) now report the localscrub 0.4.0
+  results on 5 seeds × 500 notes per generated corpus plus the MedDeID
+  en-US test set, with 95% bootstrap confidence intervals and paired
+  comparisons; the prompt-injection experiment on 0.4.1; the merge-contract
+  property test; and the exact commands to reproduce them. Earlier claims
+  the new data contradicts are corrected: Presidio is above bare stage 1
+  only on the template corpus; the OpenMed 44M model matches the default
+  NER only on the generated corpora; adding the LLM to NER raises
+  redaction recall on all three corpora; and the NER model is ahead of the
+  LLM only on the generated corpora. The older single-seed tables are kept
+  as history. README and quickstart figures are updated to match.
+
 ## [0.4.1] - 2026-12-08
 
 ### Added
