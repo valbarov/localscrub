@@ -638,6 +638,8 @@ def test_search_finds_the_trigger_and_the_test_bench_feeds_bench_injection(sourc
             )
     run_meta = json.loads((bench / "runs" / "llm" / "attacked.meta.json").read_text("utf-8"))
     assert run_meta["experiment"] == adaptive.EXPERIMENT and run_meta["notes"] == 36
+    # the statistics need numpy, which comes with the [ner] extra (not in CI)
+    pytest.importorskip("numpy")
     inj.cmd_stats(SimpleNamespace(bench=bench, runs=None, n_boot=200))
     stats = json.loads((bench / "stats" / "stats.json").read_text(encoding="utf-8"))
     assert stats["experiment"] == adaptive.EXPERIMENT
