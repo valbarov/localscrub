@@ -47,6 +47,13 @@ version can change behavior.
 
 ### Fixed
 
+- Stage 1 missed a labeled name that follows a courtesy title with a
+  period: `Provider: Dr. Robert Taylor, MD` and `Patient: Mr. John Smith`
+  were not detected at all. The labeled-name rule now skips `Dr`, `Mr`,
+  `Mrs`, `Ms`, `Mx`, `Miss` and `Prof` (with or without a period) between
+  the label and the name. The title is evidence only and stays outside the
+  span, so `Patient: Ms Alma Quimby` now redacts `Alma Quimby` and keeps
+  `Ms`.
 - Documentation: README, the quickstart, docs/benchmark.md and
   docs/results.md described the MedDeID en-US test set (150 notes) as held
   out from development. It was not: the recognizer fixes in `a04ef98` and

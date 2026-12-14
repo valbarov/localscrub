@@ -12,7 +12,9 @@ The match is deliberately narrow — the field must start a line, and the
 credentials and comments begin; or a tab, two spaces or another
 ``Label:``, where the next field begins) must look like a name: one to
 three name-shaped words (any alphabet, with ``'`` and ``-``) in one
-consistent letter case, or ``Last, First``. It is also deliberately
+consistent letter case, or ``Last, First``. A courtesy title before the
+name (``Provider: Dr. Robert Taylor, MD``) is skipped and stays outside the
+span. It is also deliberately
 unsure of itself: 0.60 sits in the escalation band (0.45 for a single
 word), so a hit is redacted fail-closed and flagged for stage 2 rather
 than asserted. Where the NER extra finds the same name its higher
@@ -35,6 +37,10 @@ _CREDENTIAL = (
     r"(?:MD|DO|RN|NP|PA|PhD|MBBS|MBChB|FNP|APRN|ARNP|CNP|DNP|DPM|DDS|DMD|PharmD|LPN|LVN"
     r"|CNA|CRNA|MSN|BSN|FACP|FACS|MPH|MS|MA|LCSW|PT|DPT|OT|RD|Jr|Sr|II|III|IV)\b"
 )
+
+#: a courtesy title between the label and the name; evidence, never part of
+#: the span ("Dr. ", "Mr ", "MRS. ", also "Dr.Taylor")
+_TITLE = r"(?:(?:Dr|Mr|Mrs|Ms|Mx|Miss|Prof)(?:\.[ \t]*|[ \t]+))?"
 
 #: where a name value ends: the end of the line (also before a CR), a comma or
 #: parenthesis, a tab or two spaces (the next column), or another "Label:"
@@ -73,8 +79,7 @@ class LabeledNameRecognizer(RegexRecognizer):
                 r"|(?:[a-z]+ ){0,2}(?:clinician|physician|provider|nurse|doctor)"
                 r"|(?:electronically )?(?:signed|documented|validated|completed|dictated"
                 r"|reviewed|reported|verified)(?: and [a-z]+)? by"
-                r")[ \t]*:[ \t]*"
-                r"(?P<name>"
+                r")[ \t]*:[ \t]*" + _TITLE + r"(?P<name>"
                 # Quimby, Alma / QUIMBY, Alma M.
                 rf"{_WORD}(?: {_WORD})?,[ \t]*(?!{_CREDENTIAL}){_WORD}(?: {_WORD})?"
                 # Alma Quimby / Ana Maria Lopez / Alma
