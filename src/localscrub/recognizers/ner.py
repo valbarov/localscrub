@@ -28,6 +28,14 @@ re-checked: the pipeline runs once more on the spillover's own line, and
 the segment survives only if the model still labels it without the
 cross-line context that produced the bleed.
 
+The same glue costs a line its first word: the pipeline counts a word after
+a line break as the tail of the previous line's last word, so "Tamsin
+Underhill" at a line start comes back as "Underhill" even when the model
+labeled both words. Such a line is run once more on its own; if the model
+does not label the first word there (a lone line is little context), the
+word is looked up in the model's own per-token labels for the note (one more
+model call, only for a window that has such a line).
+
 Two inference backends run the same model. ``torch`` (the default) is the
 stock transformers pipeline. ``onnx`` runs an int8-quantized ONNX export
 through onnxruntime (the ``[ner-onnx]`` extra): on the MTSamples benchmark
@@ -188,6 +196,16 @@ _SANE_MAX_TOKENS = 100_000
 #: char (start, end) of each token of a text, in order
 TokenSpans = Callable[[str], Sequence[tuple[int, int]]]
 
+#: the model's label for each token of a text, before the pipeline groups
+#: tokens into words: dicts with ``entity`` ("B-PATIENT"), ``start``, ``end``
+#: and ``score``. Tokens labeled as nothing ("O") may be left out.
+TokenLabels = Callable[[str], Sequence[dict[str, Any]]]
+
+#: position prefix of a per-token label: BIO and BILOU schemes
+_TAG_PREFIX = re.compile(r"^[BILU]-")
+
+_Record = tuple[EntityType, int, int]
+
 
 def _byte_spans(text: str) -> list[tuple[int, int]]:
     """One "token" per UTF-8 byte: an upper bound for any subword tokenizer.
@@ -210,6 +228,19 @@ def _tokenizer_spans(tokenizer: Any) -> TokenSpans:
         return encoded["offset_mapping"]
 
     return spans
+
+
+def _pipeline_token_labels(pipeline: Any) -> TokenLabels:
+    """Per-token labels from a transformers token-classification pipeline.
+
+    The same model and input as the grouped call, without the word grouping:
+    ``aggregation_strategy`` is a per-call option there.
+    """
+
+    def labels(text: str) -> Sequence[dict[str, Any]]:
+        return list(pipeline(text, aggregation_strategy="none"))
+
+    return labels
 
 
 def _window_budget(pipeline: Any) -> int:
@@ -578,6 +609,11 @@ class NerRecognizer:
     (content tokens per window) default to the pipeline's own fast tokenizer
     and model limits; a pipeline without a fast tokenizer gets a one token
     per UTF-8 byte count, which never under-counts.
+
+    ``token_labels`` gives the model's per-token labels for a text (see
+    ``_recheck_line_starts``). A pipeline loaded here supplies them itself;
+    an injected ``pipeline`` has none unless they are passed, and then a
+    line's first word is re-checked on the line alone only.
     """
 
     name: ClassVar[str] = "ner"
@@ -596,12 +632,16 @@ class NerRecognizer:
         case_recheck: bool = True,
         token_spans: TokenSpans | None = None,
         max_tokens: int | None = None,
+        token_labels: TokenLabels | None = None,
     ) -> None:
         self.backend = NerBackend(backend)
         if pipeline is None:
             load = _load_onnx_pipeline if self.backend is NerBackend.ONNX else _load_pipeline
             pipeline = load(model, revision, offline=offline, notify=notify or _stderr_notice)
+            if token_labels is None:
+                token_labels = _pipeline_token_labels(pipeline)
         self._pipeline = pipeline
+        self._token_labels = token_labels
         if label_map is None:
             config = getattr(getattr(self._pipeline, "model", None), "config", None)
             id2label = getattr(config, "id2label", None)
@@ -618,6 +658,14 @@ class NerRecognizer:
         if self.max_tokens < 1:
             raise ValueError(f"max_tokens must be positive, got {self.max_tokens}")
 
+    def _window_list(self, text: str) -> list[tuple[int, str]]:
+        """(offset, window) pairs covering ``text``; one pair for text within the budget."""
+        # no tokenizer counts more tokens than UTF-8 bytes, so short text is
+        # one window without being tokenized here
+        if len(text.encode()) <= self.max_tokens:
+            return [(0, text)]
+        return _windows(text, self._token_spans(text), self.max_tokens)
+
     def _classify(self, text: str) -> list[dict[str, Any]]:
         """The pipeline's groups for all of ``text``, offsets relative to ``text``.
 
@@ -626,11 +674,7 @@ class NerRecognizer:
         of one identifier at a window edge are joined later, with the
         overlapping-span union in ``analyze``.
         """
-        # no tokenizer counts more tokens than UTF-8 bytes, so short text is
-        # one window without being tokenized here
-        if len(text.encode()) <= self.max_tokens:
-            return list(self._pipeline(text))
-        windows = _windows(text, self._token_spans(text), self.max_tokens)
+        windows = self._window_list(text)
         if len(windows) == 1:
             return list(self._pipeline(text))
         items: list[dict[str, Any]] = []
@@ -649,19 +693,24 @@ class NerRecognizer:
         seen: set[tuple[EntityType, int, int]] = set()
         line_cache: dict[tuple[int, int], list[tuple[EntityType, int, int, float]]] = {}
         self._first_pass(text, raw, seen, line_cache)
-        self._recheck_line_starts(text, raw, seen, line_cache)
+        # what the line-start re-check added: it only extends first-pass spans
+        extensions = self._recheck_line_starts(text, raw, seen, line_cache)
         if self.case_recheck:
             self._recheck_letter_case(text, raw, seen)
 
         raw.sort(key=lambda r: (r[1], -r[2]))
         merged: list[tuple[EntityType, int, int, float]] = []
+        # per merged span: is it so far made of line-start extensions only?
+        extension_only: list[bool] = []
         for etype, start, end, score in raw:
+            extension = (etype, start, end) in extensions
             if merged:
                 prev_type, prev_start, prev_end, prev_score = merged[-1]
                 if etype is prev_type and start < prev_end:
                     # overlapping finds of one identifier (window overlap, or a
                     # line re-check that saw more of it): keep the union
                     merged[-1] = (prev_type, prev_start, max(prev_end, end), max(prev_score, score))
+                    extension_only[-1] = extension_only[-1] and extension
                     continue
                 gap = text[prev_end:start]
                 joinable = (
@@ -678,9 +727,18 @@ class NerRecognizer:
                     )
                 )
                 if etype is prev_type and prev_end <= start and joinable:
-                    merged[-1] = (prev_type, prev_start, end, min(prev_score, score))
+                    joined = min(prev_score, score)
+                    # A line-start extension adds coverage to a span the first
+                    # pass found; it never lowers that span's confidence (a
+                    # first word the lone line scored 0.39 would otherwise drag
+                    # a 0.99 surname under the floor, and both would leak).
+                    if extension_only[-1] != extension:
+                        joined = score if extension_only[-1] else prev_score
+                    merged[-1] = (prev_type, prev_start, end, joined)
+                    extension_only[-1] = extension_only[-1] and extension
                     continue
             merged.append((etype, start, end, score))
+            extension_only.append(extension)
 
         # "Spencer G." — the period after a closing initial is part of the
         # abbreviation, and was only trimmed as sentence punctuation
@@ -709,7 +767,7 @@ class NerRecognizer:
         self,
         text: str,
         raw: list[tuple[EntityType, int, int, float]],
-        seen: set[tuple[EntityType, int, int]],
+        seen: set[_Record],
         line_cache: dict[tuple[int, int], list[tuple[EntityType, int, int, float]]],
     ) -> None:
         for item in self._classify(text):
@@ -745,21 +803,33 @@ class NerRecognizer:
         self,
         text: str,
         raw: list[tuple[EntityType, int, int, float]],
-        seen: set[tuple[EntityType, int, int]],
+        seen: set[_Record],
         line_cache: dict[tuple[int, int], list[tuple[EntityType, int, int, float]]],
-    ) -> None:
+    ) -> set[_Record]:
         """Recover a line's first word when the model's span starts at its second.
 
         The same tokenizer glue that causes spillover hides the first word of
-        a line from the model: "stable.\\nTamsin" is one token carrying the
-        previous line's label, so "Tamsin Underhill" comes back as "Underhill"
-        and "8024 Kestrel Ln" as "Kestrel Ln". When exactly one word sits
-        between the line start and a span, the line is run again on its own —
-        there the first word is a token in its own right — and whatever the
-        model labels on that word is added. Nothing is assumed: the model has
-        to label the word itself.
+        a line: the pipeline groups "stable.\nTamsin" into one word carrying
+        the previous line's label, so "Tamsin Underhill" comes back as
+        "Underhill" and "8024 Kestrel Ln" as "Kestrel Ln". When exactly one
+        word sits between the line start and a span, the line is run again on
+        its own — there the first word is a word in its own right — and
+        whatever the model labels on that word is added. A lone line gives
+        the model little context, though ("Alma Yarrow tolerated the
+        procedure well." alone often loses "Alma"). So when the lone line
+        does not label the word, it is looked up in the model's per-token
+        labels for the note itself (``token_labels``, when available): if
+        the model labeled its first token with the span's own type there,
+        only the grouping dropped it, and it is added. Nothing is assumed:
+        the model has to label the word itself, in one of the two views.
+
+        Returns the records added here, so the merge can tell an extension
+        from a first-pass span.
         """
-        for _etype, start, _end, _score in list(raw):
+        added: set[_Record] = set()
+        token_cache: dict[int, Sequence[dict[str, Any]]] = {}
+        windows: list[tuple[int, str]] | None = None
+        for etype, start, _end, _score in list(raw):
             line_start = text.rfind("\n", 0, start) + 1
             prefix = text[line_start:start]
             word = prefix.strip()
@@ -768,13 +838,59 @@ class NerRecognizer:
             if word.endswith(":"):  # a field label ("Patient:") is never the identifier
                 continue
             word_start = line_start + prefix.index(word)
-            self._recheck_spillover(text, word_start, word_start + len(word), raw, seen, line_cache)
+            word_end = word_start + len(word)
+            before = len(raw)
+            self._recheck_spillover(text, word_start, word_end, raw, seen, line_cache)
+            covered = any(
+                r_type is etype and r_start <= word_start and word_end <= r_end
+                for r_type, r_start, r_end, _ in raw
+            )
+            if not covered and self._token_labels is not None:
+                if windows is None:
+                    windows = self._window_list(text)
+                score = self._first_token_score(
+                    etype, word_start, word_end, windows, token_cache, self._token_labels
+                )
+                record = (etype, word_start, word_end)
+                if score is not None and record not in seen:
+                    seen.add(record)
+                    raw.append((*record, score))
+            added.update((r[0], r[1], r[2]) for r in raw[before:])
+        return added
+
+    def _first_token_score(
+        self,
+        etype: EntityType,
+        word_start: int,
+        word_end: int,
+        windows: Sequence[tuple[int, str]],
+        token_cache: dict[int, Sequence[dict[str, Any]]],
+        token_labels: TokenLabels,
+    ) -> float | None:
+        """The model's score for the word at ``[word_start, word_end)`` as an ``etype``.
+
+        A word takes its first token's label (the pipeline's own "first"
+        rule), read from the per-token labels of a window that holds the
+        whole word; ``None`` when no such window labels that token ``etype``.
+        """
+        for offset, window in windows:
+            if not (offset <= word_start and word_end <= offset + len(window)):
+                continue
+            if offset not in token_cache:
+                token_cache[offset] = token_labels(window)
+            for token in token_cache[offset]:
+                if offset + int(token["start"]) != word_start:
+                    continue
+                label = _TAG_PREFIX.sub("", str(token.get("entity", "")))
+                if self.label_map.get(label) is etype:
+                    return float(token["score"])
+        return None
 
     def _recheck_letter_case(
         self,
         text: str,
         raw: list[tuple[EntityType, int, int, float]],
-        seen: set[tuple[EntityType, int, int]],
+        seen: set[_Record],
     ) -> None:
         """Find names the model missed only because of how they were typed.
 
@@ -848,7 +964,7 @@ class NerRecognizer:
         frag_start: int,
         frag_end: int,
         raw: list[tuple[EntityType, int, int, float]],
-        seen: set[tuple[EntityType, int, int]],
+        seen: set[_Record],
         line_cache: dict[tuple[int, int], list[tuple[EntityType, int, int, float]]],
     ) -> None:
         """Keep a group's spillover segment only if its own line re-earns it.

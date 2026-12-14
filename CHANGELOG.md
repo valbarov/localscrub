@@ -62,6 +62,30 @@ version can change behavior.
   the label and the name. The title is evidence only and stays outside the
   span, so `Patient: Ms Alma Quimby` now redacts `Alma Quimby` and keeps
   `Ms`.
+- NER tier: a name that starts a line could lose its first word, or leak
+  whole. The transformers pipeline counts a word after a line break as the
+  tail of the previous line's last word, so `Alma Yarrow tolerated the
+  procedure well.` at a line start came back as `Yarrow`, although the
+  model had labeled both words. The existing re-check runs the line on its
+  own, where the model has little context and often does not label the
+  first word again. Two changes:
+  - When the lone line does not label the first word, the recognizer now
+    reads the model's per-token labels for the note itself and adds the
+    word if its first token carries the span's type. This costs one more
+    model call for a window that has such a line. An injected `pipeline`
+    has no per-token labels unless `token_labels=` is passed.
+  - A first word added by the line re-check no longer lowers the
+    confidence of the span the first pass found. Before, a first name the
+    lone line scored 0.39 was joined to a 0.99 surname at 0.39, under the
+    0.4 floor, and the whole name was dropped.
+
+  Effect on stage 1 + NER redaction recall, old against new code on the
+  same notes: no change on MTSamples (2,500 notes) and the MedDeID test set;
+  0.9395 → 0.9399 on the held-out MedDeID sample; up by at most 0.0004 on
+  each template seed; 0.9915 → 0.9949 on the experimental Synthetic Hospital
+  corpus. No span was lost. Spans that keep their text can get a higher
+  confidence, so fewer reach the escalation band. The tables in
+  docs/results.md were measured with 0.4.0 and 0.4.1 and are not rerun.
 - Documentation: README, the quickstart, docs/benchmark.md and
   docs/results.md described the MedDeID en-US test set (150 notes) as held
   out from development. It was not: the recognizer fixes in `a04ef98` and

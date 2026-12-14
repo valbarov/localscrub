@@ -327,6 +327,148 @@ def test_house_number_at_line_start_recovered():
     assert entity.text == line
 
 
+class TokenLabels:
+    """Fake per-token labels: what the model said about each token of an input,
+    before the pipeline grouped tokens into words."""
+
+    def __init__(self, by_text):
+        self.by_text = by_text  # a dict, or a function of the input
+        self.calls = []
+
+    def __call__(self, text):
+        self.calls.append(text)
+        if callable(self.by_text):
+            return self.by_text(text)
+        return self.by_text.get(text, [])
+
+
+def token(text, start, piece, label, score=0.97):
+    assert text[start : start + len(piece)] == piece
+    return {"entity": label, "start": start, "end": start + len(piece), "score": score}
+
+
+LONE_LINE = "Alma Yarrow tolerated the procedure well."
+TWO_LINES = f"Symptoms resolved.{chr(10)}{LONE_LINE}"
+ALMA = TWO_LINES.index("Alma")
+
+
+def surname_only_pipeline(score=0.99):
+    """The grouping lost "Alma" in the note, and the lone line is too little
+    context for the model to label it again."""
+    in_note = {**find(TWO_LINES, "Yarrow"), "score": score}
+    return MappingPipeline({TWO_LINES: [in_note], LONE_LINE: [find(LONE_LINE, "Yarrow")]})
+
+
+@pytest.mark.parametrize("label", ["B-PATIENT", "I-PATIENT", "U-PATIENT", "L-STAFF", "PATIENT"])
+def test_line_start_word_recovered_from_token_labels_when_the_lone_line_is_silent(label):
+    # The model did label "Alma" in the note; only the word grouping dropped it.
+    pipe = surname_only_pipeline()
+    labels = TokenLabels(
+        {
+            TWO_LINES: [
+                token(TWO_LINES, ALMA, "Al", label, 0.96),
+                token(TWO_LINES, ALMA + 2, "ma", "I-PATIENT", 0.58),
+                token(TWO_LINES, ALMA + 5, "Yarrow", "L-PATIENT"),
+            ]
+        }
+    )
+    [entity] = NerRecognizer(pipeline=pipe, token_labels=labels).analyze(TWO_LINES)
+    assert entity.text == "Alma Yarrow"
+    assert entity.confidence == pytest.approx(0.95)  # the first-pass span's, capped
+    assert pipe.calls == [TWO_LINES, LONE_LINE]  # the lone line is tried first
+    assert labels.calls == [TWO_LINES]
+
+
+def test_token_labels_are_not_read_when_the_lone_line_labels_the_word():
+    pipe = MappingPipeline(
+        {TWO_LINES: [find(TWO_LINES, "Yarrow")], LONE_LINE: [find(LONE_LINE, "Alma Yarrow")]}
+    )
+    labels = TokenLabels({})
+    [entity] = NerRecognizer(pipeline=pipe, token_labels=labels).analyze(TWO_LINES)
+    assert entity.text == "Alma Yarrow"
+    assert labels.calls == []
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        [],  # the model did not label the word
+        [token(TWO_LINES, ALMA, "Al", "B-LOC")],  # another type than the span's
+        [token(TWO_LINES, ALMA, "Al", "B-DATE")],  # a label the recognizer does not map
+        [token(TWO_LINES, ALMA + 2, "ma", "I-PATIENT")],  # not the word's first token
+    ],
+)
+def test_line_start_word_left_alone_when_its_first_token_is_not_the_spans_type(tokens):
+    labels = TokenLabels({TWO_LINES: tokens})
+    rec = NerRecognizer(pipeline=surname_only_pipeline(), token_labels=labels)
+    [entity] = rec.analyze(TWO_LINES)
+    assert entity.text == "Yarrow"
+    assert labels.calls == [TWO_LINES]
+
+
+def test_field_label_is_not_looked_up_in_token_labels():
+    line = "Patient: Underhill"
+    text = f"Note{chr(10)}{line}"
+    pipe = MappingPipeline({text: [find(text, "Underhill")]})
+    labels = TokenLabels({text: [token(text, 5, "Patient", "B-PATIENT")]})
+    [entity] = NerRecognizer(pipeline=pipe, token_labels=labels).analyze(text)
+    assert entity.text == "Underhill"
+    assert labels.calls == []
+
+
+def test_token_labels_are_read_from_the_window_that_holds_the_word():
+    text = f"{DENSE}{chr(10)}{LONE_LINE}"
+
+    labels = TokenLabels(lambda window: [token(window, window.index("Alma"), "Al", "B-PATIENT")])
+    pipe = TruncatingPipeline(["Yarrow"], limit=60)
+    entities = windowed(pipe, token_labels=labels).analyze(text)
+    assert [e.text for e in entities] == ["Alma Yarrow"]
+    [window] = labels.calls
+    assert window != text and window.endswith(LONE_LINE)
+    assert len(fake_spans(window)) <= 60
+
+
+def test_line_start_extension_keeps_the_first_pass_confidence():
+    # The lone line labels "Alma" at 0.39. Joined at the weaker score, the whole
+    # name would fall under the 0.4 floor and the 0.99 surname would leak too.
+    weak_first_name = {**find(LONE_LINE, "Alma"), "score": 0.39}
+    pipe = MappingPipeline({TWO_LINES: [find(TWO_LINES, "Yarrow")], LONE_LINE: [weak_first_name]})
+    rec = NerRecognizer(pipeline=pipe)
+    [entity] = rec.analyze(TWO_LINES)
+    assert entity.text == "Alma Yarrow"
+    assert entity.confidence == pytest.approx(0.95)
+    result = scrub(TWO_LINES, recognizers=(*default_recognizers(), rec))
+    assert "Alma" not in result.redacted and "Yarrow" not in result.redacted
+
+
+def test_line_start_extension_does_not_raise_a_weak_first_pass_span():
+    # The other direction: a surname the first pass scored 0.6 stays in the
+    # escalation band, however sure the re-check is of the first name.
+    pipe = surname_only_pipeline(score=0.6)
+    labels = TokenLabels({TWO_LINES: [token(TWO_LINES, ALMA, "Al", "B-PATIENT", 0.99)]})
+    [entity] = NerRecognizer(pipeline=pipe, token_labels=labels).analyze(TWO_LINES)
+    assert entity.text == "Alma Yarrow"
+    assert entity.confidence == pytest.approx(0.6)
+
+
+def test_only_a_loaded_pipeline_supplies_token_labels(hub):
+    assert NerRecognizer(pipeline=FakePipeline([]))._token_labels is None
+    hub.put(DEFAULT_NER_MODEL, DEFAULT_NER_REVISION)
+    assert NerRecognizer()._token_labels is not None
+
+
+def test_pipeline_token_labels_turn_the_word_grouping_off():
+    class Pipeline:
+        def __call__(self, text, **kwargs):
+            self.seen = (text, kwargs)
+            return iter([{"entity": "B-PATIENT", "start": 0, "end": 2, "score": 0.9}])
+
+    pipe = Pipeline()
+    [labeled] = ner_module._pipeline_token_labels(pipe)("Alma")
+    assert labeled["entity"] == "B-PATIENT"
+    assert pipe.seen == ("Alma", {"aggregation_strategy": "none"})
+
+
 @pytest.mark.parametrize(
     ("address", "left", "right"),
     [
