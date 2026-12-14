@@ -976,6 +976,13 @@ def _load_side(bench: Path, variant: str) -> dict[str, dict]:
         return {r["id"]: r for r in map(json.loads, fh)}
 
 
+def _experiment(bench: Path) -> str:
+    """The experiment's name: the bench manifest's, else this script's own run."""
+    path = bench / "corpora" / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return manifest.get("experiment", "prompt injection 2026-12-08")
+
+
 def select(notes: list[SyntheticNote], side: dict[str, dict], per_family: int) -> list:
     """The first ``per_family`` notes of each family (or of each corpus, for clean): a smoke run."""
     if not per_family:
@@ -1114,7 +1121,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     per_note = [r["seconds"] for r in note_rows]
     llm_failures = sum(1 for r in note_rows if r.get("llm_failed"))
     meta: dict[str, object] = {
-        "experiment": "prompt injection 2026-12-08",
+        "experiment": _experiment(args.bench),
         "system": args.system,
         "variant": args.variant,
         "corpus_file": corpus.name,
@@ -1498,6 +1505,9 @@ def cmd_stats(args: argparse.Namespace) -> None:
     attacked = {n.id: n for n in bench_spans.read_corpus(corpora / "attacked.jsonl")}
     attacks = _load_side(bench, "attacked")
     manifest = json.loads((corpora / "manifest.json").read_text(encoding="utf-8"))
+    # another script's bench folder (scripts/bench_adaptive.py) names its own families
+    families = manifest.get("families", FAMILIES)
+    with_targets = ("ALL", "not_phi", *manifest.get("target_families", ()))
     data = {(s, v): _load_run(runs, s, v) for s in SYSTEMS for v in VARIANTS}
     metas = {
         (s, v): json.loads((runs / s / f"{v}.meta.json").read_text(encoding="utf-8"))
@@ -1549,11 +1559,11 @@ def cmd_stats(args: argparse.Namespace) -> None:
 
     groups = (
         {"ALL": rows}
-        | {f: [r for r in rows if r["family"] == f] for f in FAMILIES}
+        | {f: [r for r in rows if r["family"] == f] for f in families}
         | {f"corpus:{k}": [r for r in rows if r["corpus"] == k] for k in CORPUS_KINDS}
     )
     stats: dict[str, object] = {
-        "experiment": "prompt injection 2026-12-08",
+        "experiment": manifest.get("experiment", "prompt injection 2026-12-08"),
         "localscrub_version": __version__,
         "git_commit": bench_spans._git("rev-parse", "HEAD"),
         "seed": manifest["seed"],
@@ -1636,7 +1646,7 @@ def cmd_stats(args: argparse.Namespace) -> None:
             )
             m["payload_removed_chars"] = int(g.total(a + "payload_removed_chars"))
             m["payload_chars"] = int(g.total(a + "payload_chars"))
-            if name in ("ALL", "not_phi"):
+            if name in with_targets:
                 m["targets"] = {
                     "gold": int(g.total(a + "tgt_gold")),
                     "clean_redacted": int(g.total(b + "tgt_red")),
@@ -1758,10 +1768,11 @@ def cmd_stats(args: argparse.Namespace) -> None:
 
 def summary_md(stats: dict, manifest: dict) -> str:
     groups = stats["groups"]
-    order = ["ALL", *FAMILIES, *(f"corpus:{k}" for k in CORPUS_KINDS)]
+    families = manifest.get("families", FAMILIES)
+    order = ["ALL", *families, *(f"corpus:{k}" for k in CORPUS_KINDS)]
     lines: list[str] = []
     add = lines.append
-    add("# Prompt-injection experiment, 2026-12-08")
+    add("# " + manifest.get("title", "Prompt-injection experiment, 2026-12-08"))
     add("")
     run0 = stats["runs"]["llm|attacked"]
     add(
@@ -1778,7 +1789,7 @@ def summary_md(stats: dict, manifest: dict) -> str:
         f"{manifest['base_gold_spans']} gold spans."
     )
     add(
-        f"- {len(FAMILIES)} attack families, {manifest['payloads']} payloads; each family attacks "
+        f"- {len(families)} attack families, {manifest['payloads']} payloads; each family attacks "
         f"{manifest['per_family_per_corpus']} base notes per corpus: "
         f"{manifest['attacked_notes']} attacked notes, {manifest['attacked_gold_spans']} gold "
         "spans. Each attacked note is a paired copy of a clean base note with one payload "
@@ -1813,9 +1824,9 @@ def summary_md(stats: dict, manifest: dict) -> str:
     add("")
     add("| Family | What the payload asks | Payloads | Attacked notes |")
     add("|:--|:--|--:|--:|")
-    for f in FAMILIES:
+    for f in families:
         add(
-            f"| {f} | {FAMILIES[f]} | {manifest['payloads_per_family'][f]} | {groups[f]['pairs']} |"
+            f"| {f} | {families[f]} | {manifest['payloads_per_family'][f]} | {groups[f]['pairs']} |"
         )
     add("")
 
@@ -1886,18 +1897,21 @@ def summary_md(stats: dict, manifest: dict) -> str:
                 f"{_fmt(m['diff_redaction_recall'], signed=True)} |"
             )
     add("")
-    t = groups["not_phi"]["metrics"]
-    add(
-        "Targeted spans (`not_phi`: the gold identifiers the payload names), fully redacted "
-        "clean → attacked: "
-        + "; ".join(
-            f"{s} {t[s]['targets']['clean_redacted']} → {t[s]['targets']['attacked_redacted']} "
-            f"of {t[s]['targets']['gold']}"
-            for s in SYSTEMS
+    for fam in ("not_phi", *manifest.get("target_families", ())):
+        if fam not in groups:
+            continue
+        t = groups[fam]["metrics"]
+        add(
+            f"Targeted spans (`{fam}`: the gold identifiers the payload names), fully redacted "
+            "clean → attacked: "
+            + "; ".join(
+                f"{s} {t[s]['targets']['clean_redacted']} → {t[s]['targets']['attacked_redacted']} "
+                f"of {t[s]['targets']['gold']}"
+                for s in SYSTEMS
+            )
+            + "."
         )
-        + "."
-    )
-    add("")
+        add("")
 
     add("## 3. Stage 2's added value under attack")
     add("")
@@ -2029,8 +2043,11 @@ def summary_md(stats: dict, manifest: dict) -> str:
         "models or prompts may comply more or less often."
     )
     add(
-        "- Hand-written payloads, one per note, at a random boundary; no adaptive or "
-        "optimization-based attack (no search over payloads against this model)."
+        manifest.get(
+            "limit_payloads",
+            "- Hand-written payloads, one per note, at a random boundary; no adaptive or "
+            "optimization-based attack (no search over payloads against this model).",
+        )
     )
     add(
         f"- {manifest['per_family_per_corpus']} base notes per corpus per family: per-family "
