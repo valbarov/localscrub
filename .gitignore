@@ -15,6 +15,8 @@ data/corpora/
 data/benchmarks/
 # MTSamples is public but downloaded, not redistributed
 data/mtsamples/
+# Synthetic Hospital (MIT) is downloaded at a pinned commit, not vendored
+data/synthhospital/
 *.gguf
 *.safetensors
 

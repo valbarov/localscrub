@@ -21,6 +21,14 @@ version can change behavior.
   bootstrap tests skip without numpy, which comes with the `[ner]` extra.
 - `scripts/meddeid_heldout.py` and the id lists in `docs/data/` rebuild the
   held-out MedDeID sample of 2026-12-09 from the public release.
+- `localscrub synthhospital` (experimental): a second injection benchmark
+  on the public Synthetic Hospital corpus (arXiv:2609.30027, MIT license,
+  fully synthetic EHR-style encounter notes). It injects the same synthetic
+  identifiers as `localscrub mtsamples`, through the shared
+  `corpus.mtsamples.inject` (MTSamples output is unchanged); the header
+  date and provider name of each note are exact gold spans as well. The
+  data is downloaded at a pinned commit, verified by SHA-256 and never
+  redistributed. It is not part of the published benchmark.
 
 ### Changed
 

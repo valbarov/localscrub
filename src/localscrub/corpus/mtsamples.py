@@ -24,6 +24,7 @@ import hashlib
 import random
 import re
 import urllib.request
+from collections.abc import Sequence
 from pathlib import Path
 
 from localscrub.corpus.generator import GoldSpan, SyntheticNote, render_slots
@@ -69,7 +70,7 @@ def fetch(
     digest = hashlib.sha256(dest.read_bytes()).hexdigest()
     if digest != expected_sha256:
         raise ValueError(
-            f"{dest} does not match the pinned MTSamples checksum "
+            f"{dest} does not match the pinned checksum "
             f"(got {digest}); delete it and re-fetch, or update the pin"
         )
     return dest
@@ -92,6 +93,54 @@ def load_transcriptions(
     return texts
 
 
+def inject(
+    base: str,
+    fab: Fabricator,
+    injections: int,
+    *,
+    body_start: int = 0,
+    base_spans: Sequence[GoldSpan] = (),
+) -> tuple[str, tuple[GoldSpan, ...]]:
+    """Prepend the demographics header and inject narrative PHI into ``base``.
+
+    Returns the note text and its gold spans, sorted by position. Injection
+    points are sentence boundaries at or after ``body_start``; ``base_spans``
+    are identifiers already present in ``base`` at known offsets (they must
+    end at or before ``body_start``, so no injection can land inside one) and
+    are carried into the gold with shifted offsets.
+    """
+    rng = fab.rng
+    values: dict[str, str] = {}
+
+    text, spans = render_slots(_HEADER, fab, values)
+    gold = list(spans)
+    header_length = len(text)
+    for span in base_spans:
+        if span.end > body_start:
+            raise ValueError("base spans must end at or before body_start")
+        gold.append(
+            GoldSpan(span.type, span.start + header_length, span.end + header_length, span.text)
+        )
+
+    boundaries = [m.end() for m in _SENTENCE_BOUNDARY.finditer(base) if m.end() >= body_start]
+    k = min(injections, len(boundaries))
+    points = sorted(rng.sample(boundaries, k)) if k else []
+    templates = [rng.choice(INJECTIONS) for _ in range(k)]
+
+    cursor = 0
+    for point, template in zip(points, templates, strict=True):
+        text += base[cursor:point]
+        fragment, fragment_spans = render_slots(template + " ", fab, values)
+        offset = len(text)
+        gold.extend(
+            GoldSpan(s.type, s.start + offset, s.end + offset, s.text) for s in fragment_spans
+        )
+        text += fragment
+        cursor = point
+    text += base[cursor:]
+    return text, tuple(sorted(gold, key=lambda s: s.start))
+
+
 def build_benchmark(
     csv_path: Path,
     count: int = 100,
@@ -109,35 +158,6 @@ def build_benchmark(
     fab = Fabricator(rng)
     notes: list[SyntheticNote] = []
     for i, pool_index in enumerate(sorted(rng.sample(range(len(pool)), count))):
-        base = pool[pool_index]
-        values: dict[str, str] = {}
-
-        text, spans = render_slots(_HEADER, fab, values)
-        gold = list(spans)
-
-        boundaries = [m.end() for m in _SENTENCE_BOUNDARY.finditer(base)]
-        k = min(injections, len(boundaries))
-        points = sorted(rng.sample(boundaries, k)) if k else []
-        templates = [rng.choice(INJECTIONS) for _ in range(k)]
-
-        cursor = 0
-        for point, template in zip(points, templates, strict=True):
-            text += base[cursor:point]
-            fragment, fragment_spans = render_slots(template + " ", fab, values)
-            offset = len(text)
-            gold.extend(
-                GoldSpan(s.type, s.start + offset, s.end + offset, s.text) for s in fragment_spans
-            )
-            text += fragment
-            cursor = point
-        text += base[cursor:]
-
-        notes.append(
-            SyntheticNote(
-                id=f"mts-{i:05d}",
-                note_type="mtsamples",
-                text=text,
-                spans=tuple(sorted(gold, key=lambda s: s.start)),
-            )
-        )
+        text, gold = inject(pool[pool_index], fab, injections)
+        notes.append(SyntheticNote(id=f"mts-{i:05d}", note_type="mtsamples", text=text, spans=gold))
     return notes

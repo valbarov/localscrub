@@ -37,6 +37,7 @@ from localscrub.analyzer import Analyzer, ScrubResult, apply_stage2
 from localscrub.analyzer import scrub as scrub_text
 from localscrub.config import ScrubConfig
 from localscrub.corpus import SyntheticNote, generate_corpus, write_jsonl
+from localscrub.corpus import synthhospital as _synthhospital
 from localscrub.corpus.diversify import diversify_corpus
 from localscrub.corpus.mtsamples import build_benchmark, fetch
 from localscrub.corpus.sft import build_sft_examples
@@ -857,6 +858,66 @@ def mtsamples(
             raise typer.Exit(1)
         notes = build_benchmark(csv_path, count, seed=seed, injections=injections)
     except (OSError, ValueError, KeyError, csv.Error) as exc:
+        typer.secho(str(exc), err=True, fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+
+    if out is not None:
+        try:
+            write_jsonl(notes, out)
+        except OSError as exc:
+            typer.secho(f"cannot write {out}: {exc}", err=True, fg=typer.colors.RED)
+            raise typer.Exit(1) from exc
+    else:
+        for note in notes:
+            typer.echo(json.dumps(note.to_dict(), ensure_ascii=True))
+
+
+@app.command()
+def synthhospital(
+    jsonl_path: Annotated[
+        Path,
+        typer.Option("--jsonl", help="Path to the Synthetic Hospital patient_profiles.jsonl."),
+    ] = _synthhospital.DEFAULT_PATH,
+    count: Annotated[
+        int,
+        typer.Option("--count", "-n", min=1, help="Number of benchmark notes."),
+    ] = 100,
+    seed: Annotated[
+        int,
+        typer.Option("--seed", help="RNG seed; same JSONL + seed, same benchmark."),
+    ] = 0,
+    injections: Annotated[
+        int,
+        typer.Option("--injections", min=0, help="Narrative PHI injections per note."),
+    ] = 4,
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", "-o", help="Write JSONL here instead of stdout."),
+    ] = None,
+    do_fetch: Annotated[
+        bool,
+        typer.Option("--fetch", help="Download the public JSONL first if it is missing."),
+    ] = False,
+) -> None:
+    """Build the Synthetic Hospital injection benchmark (experimental).
+
+    Synthetic identifiers are injected into the EHR-style encounter notes of
+    the public Synthetic Hospital corpus (arXiv:2609.30027, fully synthetic)
+    at known offsets; the header date and provider name of each note are
+    gold as well. Score it with `localscrub eval`.
+    """
+    try:
+        if do_fetch:
+            _synthhospital.fetch(jsonl_path)
+        elif not jsonl_path.exists():
+            typer.secho(
+                f"{jsonl_path} not found; pass --fetch to download the public JSONL",
+                err=True,
+                fg=typer.colors.RED,
+            )
+            raise typer.Exit(1)
+        notes = _synthhospital.build_benchmark(jsonl_path, count, seed=seed, injections=injections)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         typer.secho(str(exc), err=True, fg=typer.colors.RED)
         raise typer.Exit(1) from exc
 
