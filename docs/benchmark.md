@@ -142,6 +142,30 @@ NER and +0.0019 [-0.0056, +0.0101] for the cascade. Every MedDeID
 conclusion below holds on the held-out sample. Paired differences and
 method: [results.md](results.md#held-out-meddeid-sample-localscrub-041-2026-12-09).
 
+## Stage-1 label rules on unseen corpora (localscrub 0.4.2, 2026-12-15)
+
+0.4.2 widens the stage-1 rules for labeled record, plan and encounter
+numbers and for dates. The gaps were found on the public ASQ-PHI queries, so
+the rules were then checked, old code against new, on three public
+synthetic corpora that no development run had used. Stage 1 only:
+
+| corpus | label | gold spans | redacted, old | redacted, new |
+|---|---|---|---|---|
+| Multilingual clinical de-id benchmark, English (150 letters) | `ID` | 375 | 0.413 | 0.747 |
+| Medical PII multilingual, English (2,225 documents) | `MEDICALRECORDNUM` | 1,881 | 0.233 | 0.523 |
+| Outis synthetic PHI, train (115,615 notes) | `MRN` | 43,507 | 0.521 | 0.753 |
+| Outis synthetic PHI, train | `ID` | 71,288 | 0.206 | 0.411 |
+
+No gold span was lost on any corpus. 40 new spans fall outside the gold,
+against more than 29,000 new spans on it; 39 of them come from the bare
+`ID:` rule, which is escalated and cannot tell a patient's ID from the ID of
+an organization or a document. On ASQ-PHI itself (development-exposed),
+stage 1 + NER goes from 0.894 to 0.922. The tables above were measured with
+0.4.0 and 0.4.1 and are not rerun; this change leaves the stage-1 output on
+their corpora as it was, except for two notes. Sources, all labels and
+limits:
+[results.md](results.md#stage-1-label-rules-on-unseen-corpora-localscrub-042-2026-12-15).
+
 ## Reading it
 
 - **Presidio is above bare stage 1 only on the template corpus** (+0.0477

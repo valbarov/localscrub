@@ -153,6 +153,14 @@ version can change behavior.
   are relative dates (`last week`) or the word `email`, and 2 are plan IDs
   after `ins:` / `ins is`: the short forms `ins.` and `insur.` are a label
   only with an ID word, because `Ins:` also heads an insulin line.
+
+  On three public corpora that no development run had used (150 English
+  letters of a multilingual benchmark, 2,225 English medical PII documents,
+  125,689 Outis notes), old against new stage 1: redacted record numbers
+  and IDs go up on each (for example `MRN` 0.521 → 0.753 and `ID` 0.206 →
+  0.411 on Outis train), no gold span is lost, and 40 new spans fall
+  outside the gold, 39 of them from the bare `ID` rule. Details:
+  [docs/results.md](docs/results.md#stage-1-label-rules-on-unseen-corpora-localscrub-042-2026-12-15).
 - Stage 1 took quadratic or cubic time on a labeled-ID label followed by a
   long run of spaces: each optional part of the separator was its own
   `\s*`. With the released 0.4.1, a text with three `MRN` labels, each

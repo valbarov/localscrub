@@ -1,10 +1,14 @@
 # Evaluation results
 
-The first six sections are current:
+The first eight sections are current:
 
 - [Results with confidence intervals](#results-with-confidence-intervals-localscrub-040-2026-12-07):
   seven systems on three corpora, 5 seeds × 500 notes per generated corpus,
   95% bootstrap confidence intervals (localscrub 0.4.0, 2026-12-07);
+- [Held-out MedDeID sample](#held-out-meddeid-sample-localscrub-041-2026-12-09)
+  (localscrub 0.4.1, 2026-12-09);
+- [Stage-1 label rules on unseen corpora](#stage-1-label-rules-on-unseen-corpora-localscrub-042-2026-12-15)
+  (localscrub 0.4.2, 2026-12-15);
 - [Prompt-injection experiment](#prompt-injection-experiment-localscrub-041-2026-12-08)
   (localscrub 0.4.1, 2026-12-08);
 - [Adaptive prompt-injection search](#adaptive-prompt-injection-search-localscrub-041-2026-12-14)
@@ -324,6 +328,111 @@ and the 200 excluded ids in
 from the release's `data/train.jsonl`: it checks the release, conversion and
 sample checksums and redoes the seeded draw (see its docstring). Then run
 steps 3 and 4 of [How to reproduce](#how-to-reproduce) on `<B>`.
+
+## Stage-1 label rules on unseen corpora (localscrub 0.4.2, 2026-12-15)
+
+**Why.** 0.4.2 widens the stage-1 rules for labeled identifiers and dates
+(see the [changelog](../CHANGELOG.md)). The gaps were found by reading the
+misses on ASQ-PHI, so ASQ-PHI is development-exposed for these rules. This
+check asks whether the rules hold on text they were not written against.
+
+**Design.** Old code: commit `e540989`, the last commit before the change.
+New code: commit `e66e001`, the stage-1 code released as 0.4.2. Stage 1
+only, default configuration, on three public synthetic corpora that no
+development run had used:
+
+| corpus | source | notes | gold spans |
+|---|---|---|---|
+| Multilingual, English | [multilingual-clinical-deid-benchmark](https://huggingface.co/datasets/LukasKunhardt/multilingual-clinical-deid-benchmark) (CC BY 4.0), revision `64cffff4`, the English letters of all three splits (Irish conventions) | 150 | 5,411 |
+| Medical PII, English | [medical-pii-multilingual](https://huggingface.co/datasets/masterofaudio2077/medical-pii-multilingual) (Apache 2.0), revision `15dfcdbc`, `data/en.jsonl` (US and GB documents, 356 with no identifier); health-information labels and `GENDER` left out | 2,225 | 29,216 |
+| Outis, validation | [outis-synthetic-phi](https://huggingface.co/datasets/ewhauser/outis-synthetic-phi) (CC0), revision `46b09a63` | 10,074 | 134,182 |
+| Outis, train | the same release | 115,615 | 1,262,294 |
+
+The gold spans and labels are each dataset's own; no type is mapped. A gold
+span counts as redacted when every character of it is inside a stage-1
+span of any type. A stage-1 span is "off gold" when it overlaps no gold
+span.
+
+Redacted gold spans (share), for the labels the change can reach:
+
+| corpus | label | gold | old | new |
+|---|---|---|---|---|
+| Multilingual, English | `ID` | 375 | 155 (0.413) | 280 (0.747) |
+| Medical PII, English | `MEDICALRECORDNUM` | 1,881 | 438 (0.233) | 983 (0.523) |
+| Outis, validation | `MRN` | 4,253 | 1,408 (0.331) | 3,603 (0.847) |
+| Outis, validation | `ID` | 5,381 | 848 (0.158) | 2,929 (0.544) |
+| Outis, validation | `ACCOUNT` | 2,628 | 1,391 (0.529) | 1,410 (0.537) |
+| Outis, train | `MRN` | 43,507 | 22,654 (0.521) | 32,774 (0.753) |
+| Outis, train | `ID` | 71,288 | 14,696 (0.206) | 29,299 (0.411) |
+| Outis, train | `ACCOUNT` | 20,437 | 9,955 (0.487) | 10,271 (0.503) |
+| Outis, train | `DATE` | 222,798 | 177,797 (0.798) | 177,831 (0.798) |
+
+- **No gold span was lost** on any corpus: every span the old code
+  redacted, the new code redacts.
+- **The gain does not come from ASQ-PHI's wording.** On the Multilingual
+  letters all 125 new spans follow `Episode No:`, `Episode Number:` or
+  `Episode ID:`; the word "episode" does not occur in ASQ-PHI. On Outis
+  the new spans follow many different label wordings (`MR#`, `Med rec
+  no.`, `Chart #`, `Encounter ID`, `CSN`, `Medicaid ID`, `MBI`, ...).
+- **New spans off gold: 40**, against more than 29,000 new spans on gold:
+  none on the Multilingual letters and on Outis validation, 8 on Medical
+  PII and 32 on Outis train. 39 come from the bare `ID` rule, which is
+  escalated at 0.60: the tax ID of a practice (17), the payer ID of an
+  insurer (15), and `Protocol ID`, `Form ID`, request, sample and message
+  IDs on Medical PII. One is a `Visit ID` that the dataset does not label.
+  The bare `ID` rule cannot tell whose identifier it is; this
+  over-redaction is kept on purpose (see [coverage.md](coverage.md)).
+- **Dates.** Outis train has 34 gold dates in the day-first ordinal form
+  (`12th of January, 2026`); the old code redacted none of them fully, the
+  new code all 34. No corpus here has a two-digit year after an apostrophe
+  (`Mar 15, '24`), so that rule has no evidence outside ASQ-PHI and the
+  project's own tests.
+- **Stage 1 alone is not a de-identifier on these corpora.** Over all
+  labels it redacts 0.344 → 0.367 (Multilingual), 0.424 → 0.442 (Medical
+  PII), 0.314 → 0.346 and 0.311 → 0.331 (Outis): names, places and
+  facilities need the NER tier. Stage 1 + NER was run on the Multilingual
+  letters only: 0.806 → 0.829 over all labels.
+
+**ASQ-PHI (development-exposed).** The public
+[ASQ-PHI](https://github.com/JamesWeatherhead/asq-phi) query benchmark
+(MIT): 1,051 short clinical search queries, 2,973 labeled identifiers, 219
+hard negatives with none (`localscrub asqphi`).
+
+| system | redaction recall, old | redaction recall, new | hard negatives with a redaction |
+|---|---|---|---|
+| `stage1` | 0.398 (1,182) | 0.425 (1,265) | 2 of 219, both |
+| `ner` | 0.894 (2,657) | 0.922 (2,740) | 15 of 219, both |
+| `presidio` | 0.517 (1,536) | not affected | 199 of 219 |
+
+- Of the 233 spans `ner` still does not fully redact, 177 keep only a title
+  (`Dr.`) or a separator that the dataset counts as part of the identifier,
+  24 only a generic word (`clinic`), 12 are relative dates (`last week`)
+  or the word `email`, and 2 are plan IDs after `ins:` / `ins is` (the
+  short form is a label only with an ID word).
+- The dataset's own baseline for Amazon Comprehend Medical is recall 0.951
+  at confidence threshold 0.5, with 0.886 of the hard negatives
+  over-redacted (the repository's `validation_results` files). Its match
+  rule is not stated, so it is not comparable with redaction recall here.
+
+**Limits.**
+- **Two rules were written after the first runs on these corpora.** The
+  rule that a label does not span a line break came from 3 false positives
+  on Outis train (`Order`, then `Code: E0601` on the next line). The
+  restriction of the bare-label insurance rule to the full words
+  `insurance` and `insurer` came from the project's own tests. The table
+  shows the final code. The first runs differ from it in those 3 spans
+  and in the type of 9 spans that stay redacted; ASQ-PHI lost 2 spans to
+  the insurance restriction (2,742 → 2,740).
+- **These corpora are now seen.** Later numbers on them are not
+  unseen-text numbers.
+- All four corpora are synthetic, written and labeled with the help of
+  language models, each under its own labeling policy. They are not part of
+  the published benchmark above, and there are no confidence intervals.
+- The conversion and comparison scripts were one-off and are not in the
+  repository. To repeat the check: fetch each dataset at the revision
+  above, take the old source with `git archive e540989 src`, run
+  `Analyzer().analyze(text)` from each tree over every note, and count
+  gold spans as defined above.
 
 ## Prompt-injection experiment (localscrub 0.4.1, 2026-12-08)
 

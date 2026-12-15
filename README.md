@@ -80,7 +80,8 @@ result.escalations   # spans stage 1 couldn't settle — stage 2's work queue
 
 Stage 1 (rules) currently detects: emails, phone/fax numbers, SSNs, credit
 cards (Luhn-validated), IP addresses, URLs, dates and ages over 89,
-labeled MRN / health-plan / account / license / accession identifiers, and
+labeled MRN / health-plan / account / license / accession / encounter
+identifiers, and
 names that fill a header field (`Patient: ...`, `Signed by: ...`). Uncertain
 or ambiguous spans
 are redacted fail-closed *and* flagged for stage-2 adjudication. The `[ner]`
