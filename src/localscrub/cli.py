@@ -37,6 +37,7 @@ from localscrub.analyzer import Analyzer, ScrubResult, apply_stage2
 from localscrub.analyzer import scrub as scrub_text
 from localscrub.config import ScrubConfig
 from localscrub.corpus import SyntheticNote, generate_corpus, write_jsonl
+from localscrub.corpus import asqphi as _asqphi
 from localscrub.corpus import synthhospital as _synthhospital
 from localscrub.corpus.diversify import diversify_corpus
 from localscrub.corpus.mtsamples import build_benchmark, fetch
@@ -918,6 +919,55 @@ def synthhospital(
             raise typer.Exit(1)
         notes = _synthhospital.build_benchmark(jsonl_path, count, seed=seed, injections=injections)
     except (OSError, ValueError, KeyError, TypeError) as exc:
+        typer.secho(str(exc), err=True, fg=typer.colors.RED)
+        raise typer.Exit(1) from exc
+
+    if out is not None:
+        try:
+            write_jsonl(notes, out)
+        except OSError as exc:
+            typer.secho(f"cannot write {out}: {exc}", err=True, fg=typer.colors.RED)
+            raise typer.Exit(1) from exc
+    else:
+        for note in notes:
+            typer.echo(json.dumps(note.to_dict(), ensure_ascii=True))
+
+
+@app.command()
+def asqphi(
+    path: Annotated[
+        Path,
+        typer.Option("--path", help="Path to ASQ-PHI's synthetic_clinical_queries.txt."),
+    ] = _asqphi.DEFAULT_PATH,
+    out: Annotated[
+        Path | None,
+        typer.Option("--out", "-o", help="Write JSONL here instead of stdout."),
+    ] = None,
+    do_fetch: Annotated[
+        bool,
+        typer.Option("--fetch", help="Download the public dataset file first if it is missing."),
+    ] = False,
+) -> None:
+    """Convert the ASQ-PHI query benchmark to corpus JSONL (experimental).
+
+    ASQ-PHI (doi:10.1016/j.dib.2026.112586, MIT license, fully synthetic) is
+    1,051 short clinical search queries: 832 with labeled identifiers and
+    219 hard negatives with none (note type `asqphi-negative`). Nothing is
+    injected; the gold spans are the dataset's own labels. Score it with
+    `localscrub eval`.
+    """
+    try:
+        if do_fetch:
+            _asqphi.fetch(path)
+        elif not path.exists():
+            typer.secho(
+                f"{path} not found; pass --fetch to download the public dataset file",
+                err=True,
+                fg=typer.colors.RED,
+            )
+            raise typer.Exit(1)
+        notes = _asqphi.build_benchmark(path)
+    except (OSError, ValueError) as exc:
         typer.secho(str(exc), err=True, fg=typer.colors.RED)
         raise typer.Exit(1) from exc
 

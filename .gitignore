@@ -17,6 +17,8 @@ data/benchmarks/
 data/mtsamples/
 # Synthetic Hospital (MIT) is downloaded at a pinned commit, not vendored
 data/synthhospital/
+# ASQ-PHI (MIT) is downloaded at a pinned commit, not vendored
+data/asqphi/
 *.gguf
 *.safetensors
 

@@ -29,6 +29,16 @@ version can change behavior.
   date and provider name of each note are exact gold spans as well. The
   data is downloaded at a pinned commit, verified by SHA-256 and never
   redistributed. It is not part of the published benchmark.
+- `localscrub asqphi` (experimental): converts the public ASQ-PHI query
+  benchmark (doi:10.1016/j.dib.2026.112586, MIT license, fully synthetic)
+  to corpus JSONL: 1,051 short clinical search queries, 832 with 2,973
+  labeled identifiers and 219 hard negatives with none (note type
+  `asqphi-negative`). Nothing is injected: the gold spans are the
+  dataset's own labels, located by exact string, and a value that cannot
+  be located is an error. The file is downloaded at a pinned commit,
+  verified by SHA-256 and never redistributed. It is not part of the
+  published benchmark. Its misses were read to find the stage-1 gaps fixed
+  below, so from this change on it is development-exposed, not held out.
 
 ### Changed
 
