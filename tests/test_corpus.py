@@ -1,3 +1,4 @@
+import hashlib
 import json
 
 import pytest
@@ -11,7 +12,12 @@ from localscrub.corpus import (
     read_jsonl,
     write_jsonl,
 )
-from localscrub.corpus.templates import ENTITY_SLOTS
+from localscrub.corpus.templates import (
+    ENTITY_SLOTS,
+    WIDE_ENTITY_SLOTS,
+    WIDE_FILLER_BANKS,
+    WIDE_NOTE_TYPES,
+)
 from localscrub.entities import EntityType
 from localscrub.recognizers.financial import luhn_ok
 
@@ -125,3 +131,74 @@ def test_stage1_redacts_planted_structured_identifiers():
 def test_from_dict_round_trip():
     note = CORPUS[0]
     assert SyntheticNote.from_dict(json.loads(json.dumps(note.to_dict()))) == note
+
+
+# --- the default corpus is frozen; the wide format set is opt-in ---------------
+
+WIDE = generate_corpus(300, seed=7, wide_formats=True)
+
+
+def test_default_corpus_is_unchanged():
+    # The published benchmark corpora are this function of the seed
+    # (template-s1 of the 2026-12-07 run). A new format or template belongs
+    # in the wide set, never in the default tables.
+    lines = [json.dumps(n.to_dict(), ensure_ascii=False) + "\n" for n in generate_corpus(500, 1)]
+    digest = hashlib.sha256("".join(lines).encode("utf-8")).hexdigest()
+    assert digest == "8ce1ec9e3a8c923375edd85c111a012e45bcebf706b71ce435bb9d491ee90abb"
+
+
+def test_wide_formats_is_deterministic_and_a_different_corpus():
+    assert generate_corpus(20, seed=7, wide_formats=True) == WIDE[:20]
+    assert WIDE[:20] != generate_corpus(20, seed=7)
+
+
+def test_wide_gold_spans_slice_exactly_and_are_disjoint():
+    for note in WIDE:
+        for span in note.spans:
+            assert note.text[span.start : span.end] == span.text
+        for prev, cur in zip(note.spans, note.spans[1:], strict=False):
+            assert prev.end <= cur.start
+
+
+def test_wide_corpus_adds_note_types_and_encounter_numbers():
+    assert {n.note_type for n in WIDE} == set(NOTE_TYPES) | set(WIDE_NOTE_TYPES)
+    seen = {span.type for note in WIDE for span in note.spans}
+    assert seen == set(ENTITY_SLOTS.values()) | set(WIDE_ENTITY_SLOTS.values())
+
+
+def test_wide_corpus_uses_every_label():
+    text = "\n".join(n.text for n in generate_corpus(1500, seed=3, wide_formats=True))
+    for bank in WIDE_FILLER_BANKS.values():
+        for label in bank:
+            assert label in text, label
+
+
+def test_wide_note_type_filter():
+    notes = generate_corpus(5, seed=1, note_types=["phone_message"], wide_formats=True)
+    assert {n.note_type for n in notes} == {"phone_message"}
+    with pytest.raises(ValueError, match="unknown note type"):
+        generate_corpus(1, note_types=["phone_message"])  # a wide type needs the flag
+
+
+def test_stage1_redacts_every_labeled_id_and_date_of_the_wide_corpus():
+    # The wide set is written from how identifiers are formatted, not from
+    # the recognizers; this keeps the two in step for the types stage 1 owns.
+    owned = {
+        EntityType.DATE,
+        EntityType.MRN,
+        EntityType.HEALTH_PLAN_ID,
+        EntityType.OTHER_UNIQUE_ID,
+        EntityType.ACCOUNT_NUMBER,
+    }
+    for note in WIDE:
+        result = scrub(note.text)
+        removed = sorted((e.start, e.end) for e in result.entities)
+        for span in note.spans:
+            if span.type not in owned:
+                continue
+            position = span.start
+            for start, end in removed:
+                if start > position:
+                    break
+                position = max(position, end)
+            assert position >= span.end, (span.type, span.text, note.text)

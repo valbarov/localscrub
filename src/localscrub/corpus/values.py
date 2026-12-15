@@ -14,6 +14,17 @@ Every value is synthetic, and drawn from a reserved range wherever one exists
 - streets/cities: invented; MRNs/accounts/plan IDs: random digits
 
 No value is copied from any real record, clinical source, or person.
+
+Format policy
+-------------
+By default each identifier is written in one of a few plain formats, and the
+published benchmark corpora depend on exactly those draws. ``Fabricator(rng,
+wide_formats=True)`` writes dates, record numbers and plan IDs in the wider
+set of formats people use in notes and messages (``15th March 2024``, ``Mar
+15, '24``, ``QR-204418``) and adds encounter numbers. The wide set is
+written from how such identifiers are formatted in general, not from what
+the recognizers accept, so a corpus built with it can show a format that
+stage 1 leaves in the text.
 """
 
 from __future__ import annotations
@@ -101,6 +112,7 @@ _CITIES = (
     "Sorrel Creek",
 )
 _STATES = ("OH", "PA", "MN", "CO", "NC", "OR", "VT", "NM")
+_ID_LETTERS = "ABCDEFGHJKLMNPRSTUVWXYZ"
 _MONTHS = (
     "January",
     "February",
@@ -123,11 +135,25 @@ _URL_PATHS = ("visit-summary", "lab-results", "patient/records", "billing/statem
 _CARD_PREFIXES = ("4", "51", "55", "6011")
 
 
+def _ordinal_suffix(day: int) -> str:
+    if 11 <= day % 100 <= 13:
+        return "th"
+    return {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
+
+
 class Fabricator:
     """Draws synthetic identifier values from a shared seeded ``random.Random``."""
 
-    def __init__(self, rng: random.Random) -> None:
+    def __init__(self, rng: random.Random, *, wide_formats: bool = False) -> None:
         self.rng = rng
+        #: draw from the wider format set (see "Format policy" above)
+        self.wide_formats = wide_formats
+
+    def _letters(self, count: int) -> str:
+        return "".join(self.rng.choice(_ID_LETTERS) for _ in range(count))
+
+    def _digits(self, count: int) -> str:
+        return "".join(str(self.rng.randrange(10)) for _ in range(count))
 
     def name(self) -> str:
         return f"{self.rng.choice(_FIRST_NAMES)} {self.rng.choice(_LAST_NAMES)}"
@@ -149,6 +175,8 @@ class Fabricator:
 
     def date(self) -> str:
         d = date(self.rng.randint(2019, 2025), self.rng.randint(1, 12), self.rng.randint(1, 28))
+        if self.wide_formats:
+            return self._wide_date(d)
         style = self.rng.randrange(4)
         if style == 0:
             return d.isoformat()
@@ -157,6 +185,31 @@ class Fabricator:
         if style == 2:
             return f"{d.day} {_MONTHS[d.month - 1]} {d.year}"
         return f"{d.month}/{d.day}/{d.year}"
+
+    def _wide_date(self, d: date) -> str:
+        month = _MONTHS[d.month - 1]
+        short = month[:3]
+        ordinal = f"{d.day}{_ordinal_suffix(d.day)}"
+        year2 = f"{d.year % 100:02d}"
+        styles = (
+            d.isoformat(),
+            f"{month} {d.day}, {d.year}",
+            f"{d.day} {month} {d.year}",
+            f"{d.month}/{d.day}/{d.year}",
+            f"{short} {d.day}, {d.year}",
+            f"{short}. {d.day}, {d.year}",
+            f"{month} {ordinal}, {d.year}",
+            f"{ordinal} {month} {d.year}",
+            f"{ordinal} of {month} {d.year}",
+            f"{d.day} {short} {d.year}",
+            f"{d.day}-{short}-{d.year}",
+            f"{short} {d.day}, '{year2}",
+            f"{month} {ordinal} '{year2}",
+            f"{ordinal} {short} '{year2}",
+            f"{d.month:02d}/{d.day:02d}/{year2}",
+            f"{d.year}/{d.month:02d}/{d.day:02d}",
+        )
+        return self.rng.choice(styles)
 
     def age_over_89(self) -> str:
         age = self.rng.randint(90, 103)
@@ -193,11 +246,44 @@ class Fabricator:
         return f"{area:03d}-{group:02d}-{serial:04d}"
 
     def mrn(self) -> str:
+        if self.wide_formats:
+            style = self.rng.randrange(6)
+            if style == 1:
+                return f"{self._letters(self.rng.randint(2, 3))}-{self._digits(6)}"
+            if style == 2:
+                return f"{self._letters(1)}{self._digits(8)}"
+            if style == 3:
+                return f"{self._digits(6)}-{self._letters(2)}"
+            if style == 4:
+                return f"{self._digits(3)} {self._digits(3)} {self._digits(3)}"
+            if style == 5:
+                return f"{self._digits(6)}/{self._digits(2)}"
         return str(self.rng.randint(1_000_000, 99_999_999))
 
     def health_plan_id(self) -> str:
+        if self.wide_formats:
+            style = self.rng.randrange(5)
+            if style == 1:
+                return f"{self._letters(self.rng.randint(2, 3))}-{self._digits(6)}"
+            if style == 2:
+                return self._digits(9)
+            if style == 3:
+                return f"{self._digits(4)}-{self._digits(4)}"
+            if style == 4:
+                return f"{self._digits(3)}-{self._digits(4)}-{self._digits(3)}"
         letters = "".join(self.rng.choice("ABCDEFGHJKLMNPRSTUVWXYZ") for _ in range(3))
         return f"{letters}{self.rng.randint(10_000_000, 99_999_999)}"
+
+    def encounter_id(self) -> str:
+        """An encounter, visit, case or claim number (wide format set only)."""
+        style = self.rng.randrange(4)
+        if style == 0:
+            return self._digits(self.rng.randint(8, 10))
+        if style == 1:
+            return f"{self._letters(1)}-{self._digits(7)}"
+        if style == 2:
+            return f"{self._letters(2)}{self._digits(8)}"
+        return f"{self._digits(4)}-{self._digits(5)}"
 
     def account_number(self) -> str:
         return str(self.rng.randint(10_000_000, 9_999_999_999))

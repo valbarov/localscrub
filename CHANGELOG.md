@@ -39,6 +39,19 @@ version can change behavior.
   verified by SHA-256 and never redistributed. It is not part of the
   published benchmark. Its misses were read to find the stage-1 gaps fixed
   below, so from this change on it is development-exposed, not held out.
+- `localscrub synth --wide-formats` (`generate_corpus(...,
+  wide_formats=True)`): an opt-in template corpus that writes dates, record
+  numbers and plan IDs in a wider set of formats (`15th March 2024`, `Mar
+  15, '24`, `QR-204418`), draws ID labels from banks (`Med rec #`, `Chart
+  number:`, `Insurance ID:`, `Medicare number:`, `MRN: #`), plants
+  encounter numbers (`OTHER_UNIQUE_ID`) and adds three note types. The
+  formats are written from how such identifiers are formatted, not from
+  what the recognizers accept. Without the flag the output for a seed is
+  byte-for-byte what it was, and a test pins the digest of the published
+  `template-s1` corpus. On this corpus (seeds 1 and 2, 500 notes each)
+  stage 1 fully redacted 71% of the dates, 76% of the record numbers, 70%
+  of the plan IDs and 5% of the encounter numbers before the fixes below,
+  and all of them after.
 
 ### Changed
 
@@ -96,6 +109,58 @@ version can change behavior.
   corpus. No span was lost. Spans that keep their text can get a higher
   confidence, so fewer reach the escalation band. The tables in
   docs/results.md were measured with 0.4.0 and 0.4.1 and are not rerun.
+- Stage 1 missed labeled identifiers and dates in common written forms.
+  The rules now cover the class, not a list of examples:
+  - Separator: between an ID label and its value there may be an `is`, a
+    number sign, a colon and a number sign before the value (`MRN #: 123`,
+    `MRN: #123`, `Account: #123`). Before, one colon or one number sign.
+    The number sign stays outside the span.
+  - Record numbers: `medical record` and `med rec` with or without an ID
+    word; `record`, `chart`, `hospital`, `patient`, `pt` with `number`,
+    `no.`, `ID` or `#`; `unit number`; upper-case `MR`, `EMR`, `EHR` with
+    an ID word (`MR# 123`).
+  - Plan IDs: `insurance`, `insurer`, `ins.`, `health plan`, `health card`,
+    `health`, `coverage`, `Medicare`, `Medicaid`, `HMO`/`PPO`/`EPO` with an
+    ID word; `MBI` and `HICN` alone; `Insurance: QR-204418` and `insurance
+    is QR-204418` (no ID word; the full words `insurance` and `insurer`
+    only) escalated at 0.60.
+  - New `LabeledIdRecognizer` (`OTHER_UNIQUE_ID`): encounter, visit, case,
+    claim, referral, authorization, admission, episode, order, requisition,
+    reference and confirmation numbers, `CSN`, `FIN`; a bare `ID:` /
+    `ID #` label escalated at 0.60.
+  - Dates: day first with an ordinal (`15th March 2024`, `3rd of March
+    2024`), and a two-digit year after an apostrophe (`Mar 15, '24`, `15
+    Mar '24`, `Mar '24`). Before, `12th April 2022` lost its `12th` and
+    `Aug 10, '23` its year.
+  - One line: the words of an ID label (record, plan, account, license,
+    accession and encounter numbers) are on one line, with only spaces or
+    tabs between them. Before, a word that ended a line and a word that
+    started the next were read as one label: `Order`, then `Code: E0601`
+    was redacted as an order code. The value may still be on the line
+    after its label. If the second line starts with `ID:`, the bare `ID`
+    rule still takes the value (escalated at 0.60).
+
+  Effect, old against new code on the same notes: stage-1 output is
+  identical on every published corpus (template and MTSamples seeds 1-5,
+  both MedDeID sets) and on Synthetic Hospital, except two MTSamples
+  seed-3 notes, where the transcript's own placeholder `MR#: 0000000` is
+  now redacted (two more spans outside the gold; redaction recall
+  unchanged). On ASQ-PHI, stage 1 + NER redaction recall goes from 0.894 to
+  0.922 with no new span outside the gold and the same 15 of 219 hard
+  negatives touched. Of the 233 spans still not fully redacted there, 177
+  keep only a title (`Dr.`) or a separator (`#`, `,`) that the dataset
+  counts as part of the identifier, 24 only a generic word (`clinic`), 12
+  are relative dates (`last week`) or the word `email`, and 2 are plan IDs
+  after `ins:` / `ins is`: the short forms `ins.` and `insur.` are a label
+  only with an ID word, because `Ins:` also heads an insulin line.
+- Stage 1 took quadratic or cubic time on a labeled-ID label followed by a
+  long run of spaces: each optional part of the separator was its own
+  `\s*`. With the released 0.4.1, a text with three `MRN` labels, each
+  followed by 8,000 spaces, took 9.6 s in `MrnRecognizer`, and three
+  `account` labels with 2,000 spaces each took 225 s in
+  `AccountNumberRecognizer`. The shared separator reads a run of spaces
+  once; both now take milliseconds, and a `perf` test covers every
+  labeled-ID recognizer.
 - Documentation: README, the quickstart, docs/benchmark.md and
   docs/results.md described the MedDeID en-US test set (150 notes) as held
   out from development. It was not: the recognizer fixes in `a04ef98` and

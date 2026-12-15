@@ -58,3 +58,42 @@ def test_ages_over_89_detected(text, expected):
 @pytest.mark.parametrize("text", ["a 45-year-old patient", "age: 89 noted", "aged 12"])
 def test_ages_89_and_under_not_phi(text):
     assert AgeOver89Recognizer().analyze(text) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected", "confidence"),
+    [
+        # day first with an ordinal
+        ("dated 15th March 2024 by", "15th March 2024", 0.90),
+        ("dated 1st Mar. 2024 by", "1st Mar. 2024", 0.90),
+        ("dated 3rd of March 2024 by", "3rd of March 2024", 0.90),
+        ("dated 22nd of Mar, 2024 by", "22nd of Mar, 2024", 0.90),
+        ("due 15th March at", "15th March", 0.70),
+        ("due 3rd of March at", "3rd of March", 0.70),
+        # a two-digit year after an apostrophe
+        ("dated Mar 15, '24 by", "Mar 15, '24", 0.90),
+        ("dated March 15th '24 by", "March 15th '24", 0.90),
+        ("dated 15 Mar '24 by", "15 Mar '24", 0.90),
+        ("dated 15th Mar \u201924 by", "15th Mar \u201924", 0.90),
+        ("since Mar '24 on", "Mar '24", 0.80),
+        ("since march '24 on", "march '24", 0.60),
+    ],
+)
+def test_ordinal_and_short_year_forms(text, expected, confidence):
+    best = max(DateRecognizer().analyze(text), key=lambda e: len(e.text))
+    assert best.text == expected
+    assert best.confidence == pytest.approx(confidence)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the 2nd may be delayed",  # an ordinal, then the verb
+        "take the 2nd of 3 doses",
+        "used 2 of May's samples",  # "of" joins a date only after an ordinal
+        "Mar 15, 24 units given",  # a two-digit year needs the apostrophe
+    ],
+)
+def test_ordinal_and_short_year_negatives(text):
+    full = {e.text for e in DateRecognizer().analyze(text)}
+    assert not any("2nd" in t or "of" in t or "24" in t for t in full), full

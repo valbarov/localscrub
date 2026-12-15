@@ -29,6 +29,26 @@ from typing import ClassVar, Protocol, cast, runtime_checkable
 
 from localscrub.entities import Entity, EntityType, Stage
 
+#: What may stand between an ID label and its value, after any spaces: a
+#: number sign, a colon and a number sign right before the value, each
+#: optional (``MRN #: 123``, ``MRN: #123``, ``MRN#123``). The number sign
+#: stays outside the value. Each optional part starts with a literal, so a
+#: run of spaces is read once.
+ID_SEPARATOR = r"(?:#\s*)?(?::\s*)?(?:#\s*)?"
+
+#: The word that turns a noun into an ID label (``record number``, ``plan ID``,
+#: ``policy #``).
+ID_WORD = r"(?:identifier|number|num\.?|no\.?|id|#)"
+
+#: Space between the words of one ID label (``record number``, ``visit ID``,
+#: ``health plan``): spaces and tabs, never a line break. A label sits on one
+#: line: a word that ends a line and a word that starts the next (``Order``,
+#: then ``Code: E0601``) are two things, not one label. The value may still
+#: stand on the line after its label; that gap belongs to the separator.
+LABEL_GAP = r"[^\S\r\n]*"
+#: The same, where the label words must be apart (``provider ID``).
+LABEL_SPACE = r"[^\S\r\n]+"
+
 
 @runtime_checkable
 class Recognizer(Protocol):
@@ -139,9 +159,9 @@ class RegexRecognizer:
 
 
 #: How many characters of a run of ``value_lead`` characters a label and its
-#: separators may read in a row. The longest are ``beneficiarynumber`` and
-#: ``accessionnumberis`` (17 letters: ``\s*`` may match nothing); this leaves
-#: a wide margin for new labels.
+#: separators may read in a row. The longest is
+#: ``healthinsurancecoverageidentifieris`` (35 letters: the gaps may match
+#: nothing); this leaves a margin for new labels.
 _LABEL_REACH = 64
 
 

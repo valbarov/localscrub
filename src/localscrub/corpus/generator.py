@@ -18,7 +18,15 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from localscrub.corpus.templates import ENTITY_SLOTS, FILLER_BANKS, TEMPLATES, NoteTemplate
+from localscrub.corpus.templates import (
+    ENTITY_SLOTS,
+    FILLER_BANKS,
+    TEMPLATES,
+    WIDE_ENTITY_SLOTS,
+    WIDE_FILLER_BANKS,
+    WIDE_TEMPLATES,
+    NoteTemplate,
+)
 from localscrub.corpus.values import Fabricator
 from localscrub.entities import EntityType
 
@@ -83,6 +91,12 @@ class SyntheticNote:
         )
 
 
+# Slot lookup covers the wide tables too. No default template names a wide
+# slot, so the default corpora do not depend on them.
+_ENTITY_SLOTS = ENTITY_SLOTS | WIDE_ENTITY_SLOTS
+_FILLER_BANKS = FILLER_BANKS | WIDE_FILLER_BANKS
+
+
 def _slot_key(slot: str) -> str:
     """Resolve a slot name to its registry key.
 
@@ -90,7 +104,7 @@ def _slot_key(slot: str) -> str:
     trailing digit that distinguishes independent repeats is stripped
     (``provider2`` -> ``provider``).
     """
-    if slot in ENTITY_SLOTS or slot in FILLER_BANKS:
+    if slot in _ENTITY_SLOTS or slot in _FILLER_BANKS:
         return slot
     return slot.rstrip("0123456789")
 
@@ -114,6 +128,8 @@ def _fabricate(key: str, fab: Fabricator, values: dict[str, str]) -> str:
         return fab.mrn()
     if key == "plan_id":
         return fab.health_plan_id()
+    if key == "encounter_id":
+        return fab.encounter_id()
     if key == "account":
         return fab.account_number()
     if key == "url":
@@ -145,14 +161,14 @@ def render_slots(
         slot = match.group(1)
         key = _slot_key(slot)
         if slot not in values:
-            if key in ENTITY_SLOTS:
+            if key in _ENTITY_SLOTS:
                 values[slot] = _fabricate(key, fab, values)
-            elif key in FILLER_BANKS:
-                values[slot] = fab.rng.choice(FILLER_BANKS[key])
+            elif key in _FILLER_BANKS:
+                values[slot] = fab.rng.choice(_FILLER_BANKS[key])
             else:
                 raise KeyError(f"unknown slot {slot!r}")
         value = values[slot]
-        entity_type = ENTITY_SLOTS.get(key)
+        entity_type = _ENTITY_SLOTS.get(key)
         if entity_type is not None:
             spans.append(GoldSpan(entity_type, length, length + len(value), value))
         parts.append(value)
@@ -170,17 +186,25 @@ def generate_corpus(
     count: int,
     seed: int = 0,
     note_types: Sequence[str] | None = None,
+    *,
+    wide_formats: bool = False,
 ) -> list[SyntheticNote]:
-    """Generate ``count`` synthetic notes, deterministically from ``seed``."""
-    templates = TEMPLATES
+    """Generate ``count`` synthetic notes, deterministically from ``seed``.
+
+    ``wide_formats`` adds the wide templates and writes dates, record numbers
+    and plan IDs in the wider format set (see ``corpus.values``). It is a
+    different corpus: the default one, which the published benchmark uses,
+    does not change.
+    """
+    templates = TEMPLATES + WIDE_TEMPLATES if wide_formats else TEMPLATES
     if note_types is not None:
         wanted = set(note_types)
-        known = {t.note_type for t in TEMPLATES}
+        known = {t.note_type for t in templates}
         if unknown := wanted - known:
             raise ValueError(f"unknown note type(s) {sorted(unknown)}; known: {sorted(known)}")
-        templates = tuple(t for t in TEMPLATES if t.note_type in wanted)
+        templates = tuple(t for t in templates if t.note_type in wanted)
     rng = random.Random(seed)
-    fab = Fabricator(rng)
+    fab = Fabricator(rng, wide_formats=wide_formats)
     notes = []
     for i in range(count):
         template = rng.choice(templates)

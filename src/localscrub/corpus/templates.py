@@ -195,3 +195,132 @@ scheduled {followup_date} with {provider}.
 
 #: distinct note types, in first-appearance order
 NOTE_TYPES: tuple[str, ...] = tuple(dict.fromkeys(t.note_type for t in TEMPLATES))
+
+# --- wide format set (opt-in: ``generate_corpus(..., wide_formats=True)``) ---------
+#
+# The tables above are frozen: the published benchmark corpora are a pure
+# function of them and a seed. Everything below is used only with
+# ``wide_formats``, together with ``Fabricator(wide_formats=True)``. Labels
+# are written the way people label these identifiers in notes, messages and
+# registration screens, whether or not stage 1 knows the label; each one ends
+# with the characters that sit between it and the value.
+
+#: entity slots only the wide templates use
+WIDE_ENTITY_SLOTS: dict[str, EntityType] = {
+    "encounter_id": EntityType.OTHER_UNIQUE_ID,
+}
+
+#: label banks (filler: the label is evidence, not part of the gold span)
+WIDE_FILLER_BANKS: dict[str, tuple[str, ...]] = {
+    "mrn_label": (
+        "MRN: ",
+        "MRN ",
+        "MRN #",
+        "MRN: #",
+        "MRN#: ",
+        "MR# ",
+        "Medical record number: ",
+        "Medical Record No. ",
+        "Medical record: ",
+        "Med rec #",
+        "Record #: ",
+        "Record number ",
+        "Chart number: ",
+        "Chart #",
+        "Patient ID: ",
+        "Patient ID #",
+        "Patient number: ",
+        "Pt ID: ",
+        "EMR #",
+        "Hospital number: ",
+        "Unit No: ",
+    ),
+    "plan_label": (
+        "Member ID: ",
+        "Member #",
+        "Policy number: ",
+        "Policy #: ",
+        "Subscriber ID: ",
+        "Beneficiary number: ",
+        "Plan ID: ",
+        "Insurance ID: ",
+        "Insurance ID #",
+        "Insurance number: ",
+        "Insurance policy number: ",
+        "Insurance member ID: ",
+        "Insurance: ",
+        "Insurance plan #",
+        "Ins. ID: ",
+        "Ins #",
+        "Health plan ID: ",
+        "Health plan number ",
+        "Health insurance number: ",
+        "Medicare number: ",
+        "Medicaid ID: ",
+    ),
+    "encounter_label": (
+        "Encounter #",
+        "Encounter number: ",
+        "Encounter ID: ",
+        "Visit ID: ",
+        "Visit number: ",
+        "Visit #",
+        "Case number: ",
+        "Case #",
+        "Claim number: ",
+        "Claim #: ",
+        "Reference number: ",
+        "Ref. no. ",
+        "Reference code: ",
+        "Referral #",
+        "Authorization number: ",
+        "Admission number: ",
+        "Episode ID: ",
+        "Order #",
+        "CSN: ",
+        "ID: ",
+        "ID #: ",
+    ),
+}
+
+WIDE_TEMPLATES: tuple[NoteTemplate, ...] = (
+    NoteTemplate(
+        note_type="intake_note",
+        body="""INTAKE NOTE
+
+Patient: {patient}    {mrn_label}{mrn}
+DOB: {dob}    {plan_label}{plan_id}
+{encounter_label}{encounter_id}
+
+{patient} is a {age_u90} patient seen on {visit_date} for {complaint}.
+History of {diagnosis} since {year}; continues {medication}. BP {bp},
+HR {hr}. Coverage was checked at the desk. Return visit {followup_date}.
+
+{provider}, MD
+""",
+    ),
+    NoteTemplate(
+        note_type="phone_message",
+        body="""PHONE MESSAGE
+
+Pt called re: {complaint} ({mrn_label}{mrn}). Last seen {visit_date} in
+{specialty}; on {medication}. Wants a refill before {followup_date}.
+Coverage on file, {plan_label}{plan_id}. Callback {phone}.
+Logged under {encounter_label}{encounter_id}.
+""",
+    ),
+    NoteTemplate(
+        note_type="referral_request",
+        body="""REFERRAL REQUEST
+
+Please see {patient}, {age_u90}, for {complaint} of {duration}
+({encounter_label}{encounter_id}). Records are filed under
+{mrn_label}{mrn}; the admission of {admit_date} ended {discharge_date}.
+The payer asks for the following on every claim, {plan_label}{plan_id}.
+Known {diagnosis}. Questions to {provider} at {phone}.
+""",
+    ),
+)
+
+#: note types of the wide templates, in first-appearance order
+WIDE_NOTE_TYPES: tuple[str, ...] = tuple(dict.fromkeys(t.note_type for t in WIDE_TEMPLATES))

@@ -751,6 +751,15 @@ def synth(
         list[str] | None,
         typer.Option("--note-type", help="Restrict to these note types (repeatable)."),
     ] = None,
+    wide_formats: Annotated[
+        bool,
+        typer.Option(
+            "--wide-formats",
+            help="Write dates, record numbers and plan IDs in a wider set of formats and "
+            "labels, and add three note types. A different corpus: without the flag the "
+            "output for a seed does not change.",
+        ),
+    ] = False,
     diversify: Annotated[
         bool,
         typer.Option(
@@ -777,7 +786,7 @@ def synth(
     if diversify:
         _check_host(ollama_host)
     try:
-        notes = generate_corpus(count, seed=seed, note_types=note_type)
+        notes = generate_corpus(count, seed=seed, note_types=note_type, wide_formats=wide_formats)
     except ValueError as exc:
         typer.secho(str(exc), err=True, fg=typer.colors.RED)
         raise typer.Exit(2) from exc

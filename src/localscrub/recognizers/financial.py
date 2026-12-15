@@ -6,7 +6,7 @@ import re
 from typing import ClassVar
 
 from localscrub.entities import EntityType
-from localscrub.recognizers.base import Pattern, RegexRecognizer
+from localscrub.recognizers.base import ID_SEPARATOR, LABEL_GAP, Pattern, RegexRecognizer
 
 _SEPARATORS = re.compile(r"[ -]")
 
@@ -70,7 +70,7 @@ class AccountNumberRecognizer(RegexRecognizer):
     patterns: ClassVar[tuple[Pattern, ...]] = (
         Pattern(
             re.compile(
-                r"\b(?:account|acct)\.?\s*(?:number|no\.?|#)?\s*[:#]?\s*"
+                rf"\b(?:account|acct)\.?(?:{LABEL_GAP}(?:number|no\.?))?\s*{ID_SEPARATOR}"
                 r"(?P<id>(?=[A-Za-z-]*\d)[A-Za-z0-9-]{5,})",
                 re.IGNORECASE,
             ),

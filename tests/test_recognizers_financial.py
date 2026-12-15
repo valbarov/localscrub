@@ -71,3 +71,17 @@ def test_long_account_number_taken_whole(text, expected):
 
 def test_account_prose_not_matched():
     assert AccountNumberRecognizer().analyze("the account balance is high") == []
+
+
+def test_account_label_does_not_span_a_line_break():
+    # "account" ends one line and "No." starts the next: not one label
+    assert AccountNumberRecognizer().analyze("Reviewed the account\nNo. 20441877 on file") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Account number:\n8834-2291-X7", "account\t no. 8834-2291-X7", "Acct\n8834-2291-X7"],
+)
+def test_account_value_on_the_next_line_and_wide_gaps(text):
+    [entity] = AccountNumberRecognizer().analyze(text)
+    assert entity.text == "8834-2291-X7"

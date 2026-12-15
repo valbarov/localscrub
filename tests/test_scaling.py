@@ -24,6 +24,7 @@ from localscrub.recognizers import (
     AccountNumberRecognizer,
     EmailRecognizer,
     HealthPlanIdRecognizer,
+    LabeledIdRecognizer,
     LicenseNumberRecognizer,
     MrnRecognizer,
     RegexRecognizer,
@@ -352,10 +353,13 @@ _LABELED = (
     LicenseNumberRecognizer,
     HealthPlanIdRecognizer,
     AccessionIdRecognizer,
+    LabeledIdRecognizer,
 )
 _LABELS = (
     "MRN", "mrn", "record #", "patient identifier", "acct", "account number", "NPI",
     "licensenumber", "memberid", "beneficiarynumber", "specimenid", "accessionnumber",
+    "medicalrecord", "chartno", "ptid", "MR#", "insurance", "insurancepolicynumber",
+    "healthplan", "ins", "encounternumber", "visitid", "CSN", "ID:", "ID#",
 )  # fmt: skip
 
 
@@ -454,4 +458,20 @@ def test_labeled_ids_are_linear_on_label_runs_without_a_digit(cls, label):
     text = (f"{label}-" * _N)[:_N]
     # at most 0.15 s after the fix; before, the matching recognizer took
     # 0.6 s at 20k characters and grew 4x per doubling
+    assert _best_of(cls().analyze, text, runs=2) < 2.0
+
+
+@pytest.mark.perf
+@pytest.mark.parametrize("cls", _LABELED, ids=lambda c: c.__name__)
+@pytest.mark.parametrize(
+    "label",
+    ["MRN", "account", "license number", "member id", "accession number", "insurance", "visit id"],
+)
+def test_labeled_ids_are_linear_on_spaces_after_a_label(cls, label):
+    # A label, a long run of spaces and no value, a few times over. A few ms
+    # after the fix. Before, each separator part was its own \s*, so the run
+    # was split every possible way: with three labels, MrnRecognizer took
+    # 9.6 s at 8,000 spaces each (4x per doubling) and AccountNumberRecognizer
+    # 225 s at 2,000 spaces each.
+    text = (label + " " * 20_000 + "x ") * 5
     assert _best_of(cls().analyze, text, runs=2) < 2.0

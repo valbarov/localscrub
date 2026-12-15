@@ -36,6 +36,8 @@ _MONTH_NUMBER = {
     )
 }
 _YEAR = r"(?:19|20)\d{2}"
+#: a year after a month name: four digits, or two after an apostrophe (Mar 15, '24)
+_NAMED_YEAR = r"\d{4}|['\u2019]\d{2}"
 
 #: a word right before a bare ``3/15`` that makes it a date rather than a fraction
 #: (``from 3/15 to 3/20``: the range end shares the lead)
@@ -84,19 +86,22 @@ class DateRecognizer(RegexRecognizer):
             ),
             confidence=0.90,
         ),
-        # March 15, 2024 / Mar. 15 2024; without a year (March 15, Mar 15th) see validate
+        # March 15, 2024 / Mar. 15 2024 / Mar 15th '24; without a year (March 15,
+        # Mar 15th) see validate
         Pattern(
             re.compile(
                 rf"\b(?P<mname>{_MONTH})\.?\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?"
-                r"(?:,?\s+(?P<year>\d{4}))?\b",
+                rf"(?:,?\s+(?P<year>{_NAMED_YEAR}))?\b",
                 re.IGNORECASE,
             ),
             confidence=0.90,
         ),
-        # 15 March 2024 / 15 Mar. 2024; without a year (15 March) see validate
+        # 15 March 2024 / 15 Mar. 2024 / 15th March 2024 / 15th of March '24;
+        # without a year (15 March) see validate
         Pattern(
             re.compile(
-                rf"\b(?P<day>\d{{1,2}})\s+(?P<mname>{_MONTH})\b\.?(?:,?\s+(?P<year>\d{{4}})\b)?",
+                r"\b(?P<day>\d{1,2})(?:(?:st|nd|rd|th)(?:\s+of)?)?"
+                rf"\s+(?P<mname>{_MONTH})\b\.?(?:,?\s+(?P<year>{_NAMED_YEAR})\b)?",
                 re.IGNORECASE,
             ),
             confidence=0.90,
@@ -110,9 +115,12 @@ class DateRecognizer(RegexRecognizer):
             ),
             confidence=0.90,
         ),
-        # March 2024 / Mar. 2024 / March, 2024 (lowercase "may 2024" is escalated)
+        # March 2024 / Mar. 2024 / March, 2024 / Mar '24 (lowercase "may 2024" is escalated)
         Pattern(
-            re.compile(rf"\b(?P<mname>{_MONTH})\.?,?\s+(?P<year>{_YEAR})\b", re.IGNORECASE),
+            re.compile(
+                rf"\b(?P<mname>{_MONTH})\.?,?\s+(?P<year>{_YEAR}|['\u2019]\d{{2}})\b",
+                re.IGNORECASE,
+            ),
             confidence=0.80,
         ),
         # 3/15/2024, 15-3-24 — ambiguous ordering

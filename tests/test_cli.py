@@ -747,3 +747,14 @@ def test_batch_builds_models_once(tree, tmp_path, monkeypatch):
     assert result.exit_code == 0, result.stderr
     assert counts == {"ner": 1, "default": 1, "stage2": 1, "ner_calls": counts["ner_calls"]}
     assert counts["ner_calls"] >= 2  # the one model ran on both files
+
+
+def test_synth_wide_formats_is_a_different_deterministic_corpus():
+    args = ["synth", "-n", "40", "--seed", "9"]
+    default = runner.invoke(app, args)
+    wide = runner.invoke(app, [*args, "--wide-formats"])
+    again = runner.invoke(app, [*args, "--wide-formats"])
+    assert default.exit_code == wide.exit_code == 0
+    assert wide.stdout == again.stdout != default.stdout
+    types = {json.loads(line)["note_type"] for line in wide.stdout.splitlines()}
+    assert types & {"intake_note", "phone_message", "referral_request"}

@@ -1,7 +1,8 @@
 """Hand-written format variants for stage 1, one row per real-world format.
 
-The synthetic corpus only plants formats the recognizers already know, so its
-scores cannot show a format that stage 1 leaves in the text. This table can:
+The default synthetic corpus only plants formats the recognizers already
+know, so its scores cannot show a format that stage 1 leaves in the text
+(``generate_corpus(..., wide_formats=True)`` plants a wider set). This table can:
 each row is ``(text, type, exact span, band)`` where ``band`` is ``"accept"``
 (at or above the accept threshold) or ``"escalate"`` (redacted by default and
 flagged for stage 2). ``NEGATIVES`` must come out of ``scrub()`` unchanged.
@@ -50,10 +51,20 @@ VARIANTS: list[tuple[str, EntityType, str, str]] = [
     ("Born 03.15.1950 in town.", EntityType.DATE, "03.15.1950", ACCEPT),
     ("Form 03.15.1950 filed.", EntityType.DATE, "03.15.1950", ESCALATE),
     ("Seen 15-Mar-2024 in clinic.", EntityType.DATE, "15-Mar-2024", ACCEPT),
+    # day first with an ordinal, and a two-digit year after an apostrophe
+    ("Dated 15th March 2024 by hand.", EntityType.DATE, "15th March 2024", ACCEPT),
+    ("Dated 3rd of March 2024 by hand.", EntityType.DATE, "3rd of March 2024", ACCEPT),
+    ("Dated 22nd Mar 2024 by hand.", EntityType.DATE, "22nd Mar 2024", ACCEPT),
+    ("Dated Mar 15, '24 by hand.", EntityType.DATE, "Mar 15, '24", ACCEPT),
+    ("Dated March 15th '24 by hand.", EntityType.DATE, "March 15th '24", ACCEPT),
+    ("Dated 15 Mar '24 by hand.", EntityType.DATE, "15 Mar '24", ACCEPT),
+    ("Dated 15th Mar \u201924 by hand.", EntityType.DATE, "15th Mar \u201924", ACCEPT),
     # --- dates: month and day, no year -------------------------------------
     ("Follow-up March 15 in clinic.", EntityType.DATE, "March 15", ESCALATE),
     ("Follow-up Mar 15th in clinic.", EntityType.DATE, "Mar 15th", ESCALATE),
     ("Follow-up 15 March in clinic.", EntityType.DATE, "15 March", ESCALATE),
+    ("Follow-up 15th March in clinic.", EntityType.DATE, "15th March", ESCALATE),
+    ("Follow-up 3rd of March in clinic.", EntityType.DATE, "3rd of March", ESCALATE),
     ("Seen on March 15 in clinic.", EntityType.DATE, "March 15", ACCEPT),
     ("Seen on 3/15 for follow-up.", EntityType.DATE, "3/15", ESCALATE),
     ("Since 3/15 no fever.", EntityType.DATE, "3/15", ESCALATE),
@@ -63,6 +74,7 @@ VARIANTS: list[tuple[str, EntityType, str, str]] = [
     # --- dates: month and year ---------------------------------------------
     ("Last seen March 2024.", EntityType.DATE, "March 2024", ACCEPT),
     ("Last seen Mar 2024.", EntityType.DATE, "Mar 2024", ACCEPT),
+    ("Last checked Mar '24.", EntityType.DATE, "Mar '24", ACCEPT),
     ("Follow-up in May 2024.", EntityType.DATE, "May 2024", ACCEPT),
     ("follow-up in may 2024.", EntityType.DATE, "may 2024", ESCALATE),
     ("Last A1c 03/2024.", EntityType.DATE, "03/2024", ESCALATE),
@@ -83,6 +95,59 @@ VARIANTS: list[tuple[str, EntityType, str, str]] = [
     ("MRN 1234 on file.", EntityType.MRN, "1234", ESCALATE),
     ("MRN#1234 on file.", EntityType.MRN, "1234", ESCALATE),
     ("Member ID: ABC12345.", EntityType.HEALTH_PLAN_ID, "ABC12345", ACCEPT),
+    # a number sign before the value stays outside the span
+    ("MRN: #QR-204418 on file.", EntityType.MRN, "QR-204418", ACCEPT),
+    ("MRN #: 4859302 on file.", EntityType.MRN, "4859302", ACCEPT),
+    ("Account: #9876543 on file.", EntityType.ACCOUNT_NUMBER, "9876543", ACCEPT),
+    ("Member ID: #ABC12345.", EntityType.HEALTH_PLAN_ID, "ABC12345", ACCEPT),
+    # medical record labels
+    ("Medical record: K10447392 on file.", EntityType.MRN, "K10447392", ACCEPT),
+    ("Medical record 104473-QR on file.", EntityType.MRN, "104473-QR", ACCEPT),
+    ("Med rec #7704415 on file.", EntityType.MRN, "7704415", ACCEPT),
+    ("Med. rec. no. 7704415 on file.", EntityType.MRN, "7704415", ACCEPT),
+    ("Record number 7704415 on file.", EntityType.MRN, "7704415", ACCEPT),
+    ("Chart no. 7704415 on file.", EntityType.MRN, "7704415", ACCEPT),
+    ("Chart #QR-204418 on file.", EntityType.MRN, "QR-204418", ACCEPT),
+    ("Patient ID: 7704415 on file.", EntityType.MRN, "7704415", ACCEPT),
+    ("Patient number 7704415 on file.", EntityType.MRN, "7704415", ACCEPT),
+    ("Pt ID #QR-204418 on file.", EntityType.MRN, "QR-204418", ACCEPT),
+    ("MR# 7704415 on file.", EntityType.MRN, "7704415", ACCEPT),
+    ("EMR number 7704415 on file.", EntityType.MRN, "7704415", ACCEPT),
+    ("Hospital number: 7704415 on file.", EntityType.MRN, "7704415", ACCEPT),
+    ("Unit No: 7704415 on file.", EntityType.MRN, "7704415", ACCEPT),
+    # insurance and plan labels
+    ("Insurance ID: QR-204418 on file.", EntityType.HEALTH_PLAN_ID, "QR-204418", ACCEPT),
+    ("Insurance number 4410-2381 on file.", EntityType.HEALTH_PLAN_ID, "4410-2381", ACCEPT),
+    ("Insurance plan #77120-K on file.", EntityType.HEALTH_PLAN_ID, "77120-K", ACCEPT),
+    ("Ins. ID: 441023817 on file.", EntityType.HEALTH_PLAN_ID, "441023817", ACCEPT),
+    ("Ins #QR-204418 on file.", EntityType.HEALTH_PLAN_ID, "QR-204418", ACCEPT),
+    ("Health plan ID: QRT20441877.", EntityType.HEALTH_PLAN_ID, "QRT20441877", ACCEPT),
+    (
+        "Health insurance policy number: QRT20441877.",
+        EntityType.HEALTH_PLAN_ID,
+        "QRT20441877",
+        ACCEPT,
+    ),
+    ("Medicare number 4410-2381-77 on file.", EntityType.HEALTH_PLAN_ID, "4410-2381-77", ACCEPT),
+    ("Medicaid ID: 441023817.", EntityType.HEALTH_PLAN_ID, "441023817", ACCEPT),
+    # no ID word: "insurance" may also name the carrier, so these are escalated
+    ("Insurance: QR-204418 on file.", EntityType.HEALTH_PLAN_ID, "QR-204418", ESCALATE),
+    ("Her insurance is QR-204418 now.", EntityType.HEALTH_PLAN_ID, "QR-204418", ESCALATE),
+    ("Health plan: QRT20441877.", EntityType.HEALTH_PLAN_ID, "QRT20441877", ESCALATE),
+    # encounter-level numbers and a bare "ID" label
+    ("Encounter #20441877 closed.", EntityType.OTHER_UNIQUE_ID, "20441877", ACCEPT),
+    ("Visit ID: V-2044187 closed.", EntityType.OTHER_UNIQUE_ID, "V-2044187", ACCEPT),
+    ("Case number 2044-18772 closed.", EntityType.OTHER_UNIQUE_ID, "2044-18772", ACCEPT),
+    ("Claim #: QR20441877 closed.", EntityType.OTHER_UNIQUE_ID, "QR20441877", ACCEPT),
+    ("Ref. no. 20441877 closed.", EntityType.OTHER_UNIQUE_ID, "20441877", ACCEPT),
+    ("Reference code: QR-20441 closed.", EntityType.OTHER_UNIQUE_ID, "QR-20441", ACCEPT),
+    ("Authorization number: 20441877.", EntityType.OTHER_UNIQUE_ID, "20441877", ACCEPT),
+    ("Order no. 20441877 closed.", EntityType.OTHER_UNIQUE_ID, "20441877", ACCEPT),
+    ("CSN: 20441877 closed.", EntityType.OTHER_UNIQUE_ID, "20441877", ACCEPT),
+    ("FIN 20441877 closed.", EntityType.OTHER_UNIQUE_ID, "20441877", ACCEPT),
+    ("Filed (ID: 20441877) today.", EntityType.OTHER_UNIQUE_ID, "20441877", ESCALATE),
+    ("Site ID #A-55210 noted.", EntityType.OTHER_UNIQUE_ID, "A-55210", ESCALATE),
+    ("Sample ID#: QR-55210 noted.", EntityType.OTHER_UNIQUE_ID, "QR-55210", ESCALATE),
     # --- label-anchored names (always escalated) ---------------------------
     ("Patient: Alma Quimby", EntityType.NAME, "Alma Quimby", ESCALATE),
     ("Patient: Quimby, Alma", EntityType.NAME, "Quimby, Alma", ESCALATE),
@@ -142,4 +207,34 @@ NEGATIVES: list[str] = [
     "A 45 yr old man",
     "Age: 89",
     "MRN 12 noted",  # too short to identify anyone
+    # ID labels followed by prose, a count or a year, not by an identifier
+    "Insurance plan changed in 2024",
+    "Health plan 2024-2025 benefits reviewed",  # no ID word, no colon
+    "Insurance is active through the employer",
+    "Insurance: Medicare Part B",
+    "Insurance covers 12 visits per year",
+    "Ins: 70/30 mix, 20 units",  # insulin
+    "Ins: QR-204418 on file",  # "ins" with no ID word is not a label
+    "Member no longer covered",
+    "HMO plan since 2019",
+    "Visit number 3 of 6 completed",
+    "Case no. 2 in the series",
+    "Order #2 placed",
+    "Order no changes to therapy",
+    "Reference range 70-99 mg/dL",
+    "Ref. no change from prior",
+    "Chart no longer kept on paper",
+    "Patient no longer takes aspirin",
+    "A record number of 12345 patients enrolled",
+    "Unit number 4 West",
+    "MR angiography 2019 unremarkable",
+    "EMR downtime 02:00-04:00",
+    "ID: verified at the desk",
+    "PMID: 34567890",  # "ID" inside a longer word
+    "Paid: 12345 units",
+    "FIN 2024 budget",
+    # ordinals and month words that are not dates
+    "The 2nd may be delayed",
+    "Take the 2nd of 3 doses",
+    "Used 2 of May's samples",
 ]

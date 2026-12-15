@@ -14,6 +14,7 @@ from localscrub.recognizers.government import SsnRecognizer
 from localscrub.recognizers.medical import (
     AccessionIdRecognizer,
     HealthPlanIdRecognizer,
+    LabeledIdRecognizer,
     LicenseNumberRecognizer,
     MrnRecognizer,
 )
@@ -30,6 +31,7 @@ __all__ = [
     "EmailRecognizer",
     "HealthPlanIdRecognizer",
     "IpAddressRecognizer",
+    "LabeledIdRecognizer",
     "LabeledNameRecognizer",
     "LicenseNumberRecognizer",
     "MrnRecognizer",
@@ -58,6 +60,7 @@ def default_recognizers() -> tuple[Recognizer, ...]:
         MrnRecognizer(),
         HealthPlanIdRecognizer(),
         AccessionIdRecognizer(),
+        LabeledIdRecognizer(),
         LicenseNumberRecognizer(),
         DateRecognizer(),
         AgeOver89Recognizer(),
