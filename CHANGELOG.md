@@ -7,6 +7,8 @@ version can change behavior.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-15
+
 ### Added
 
 - The benchmark harness behind the published numbers, in `scripts/`:
@@ -421,7 +423,8 @@ First release.
 - Evaluation harness with per-entity precision, recall and redaction recall,
   and the quickstart, threat model and benchmark docs.
 
-[Unreleased]: https://github.com/valbarov/localscrub/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/valbarov/localscrub/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/valbarov/localscrub/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/valbarov/localscrub/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/valbarov/localscrub/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/valbarov/localscrub/compare/v0.3.0...v0.3.1
